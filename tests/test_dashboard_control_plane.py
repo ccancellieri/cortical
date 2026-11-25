@@ -181,6 +181,8 @@ class TestKnowledgeAndDashboardControlPlane(unittest.TestCase):
                 {"root_id": rid, "principal_id": "local_owner", "filename": "uploaded.md", "content_base64": b64, "auto_crawl": True},
             )
             self.assertEqual(code, 200)
+            self.assertTrue(ures["sanitize"])
+            self.assertEqual(ures["privacy_profile"], "medium")
             job_id = ures["job"]["job_id"]
             for _ in range(40):
                 _, st = ctrl.handle_request("GET", f"/api/crawl/status?job_id={job_id}")
@@ -189,6 +191,29 @@ class TestKnowledgeAndDashboardControlPlane(unittest.TestCase):
                 time.sleep(0.05)
             self.assertEqual(st["job"]["status"], "completed")
             self.assertEqual(st["job"]["summary"]["added"], 2)
+            self.assertTrue(st["job"]["summary"]["sanitized"])
+            self.assertEqual(st["job"]["summary"]["privacy_profile"], "medium")
+
+            private_b64 = base64.b64encode(b"Private contact: secret@example.com").decode("ascii")
+            code, secure = ctrl.handle_request(
+                "POST",
+                "/api/files/upload",
+                {"root_id": rid, "filename": "private.md", "content_base64": private_b64,
+                 "sanitize": False, "privacy_profile": "max_security", "auto_crawl": True},
+            )
+            self.assertEqual(code, 200)
+            self.assertTrue(secure["sanitize"])
+            self.assertEqual(secure["privacy_profile"], "max_security")
+            for _ in range(40):
+                _, secure_status = ctrl.handle_request("GET", f"/api/crawl/status?job_id={secure['job']['job_id']}")
+                if secure_status["job"]["status"] != "running":
+                    break
+                time.sleep(0.05)
+            self.assertEqual(secure_status["job"]["status"], "completed")
+            self.assertTrue(secure_status["job"]["summary"]["sanitized"])
+            self.assertEqual(secure_status["job"]["summary"]["privacy_profile"], "max_security")
+            self.assertNotIn("secret@example.com", " ".join(secure_status["job"]["logs"]))
+            self.assertEqual(ctrl.store.search("secret@example.com", principal_id="local_owner"), [])
 
             # Acknowledge embedding change + trigger reindex
             code, ack = ctrl.handle_request(

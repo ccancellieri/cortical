@@ -270,10 +270,11 @@ class CrawlJobManager:
                 j["total"] = int(ev.get("total", 0))
                 j["percent"] = int((j["processed"] / max(1, j["total"])) * 100) if j["total"] else 100
                 act = ev.get("action", "scan")
-                rel = ev.get("rel_path", "")
+                private_only = privacy_profile == "max_security"
+                rel = "[private file]" if private_only else ev.get("rel_path", "")
                 if act in {"added", "modified", "error", "ignored"} or j["processed"] == j["total"]:
                     msg = f"[{time.strftime('%H:%M:%S')}] {act.upper()}: {rel}"
-                    if ev.get("message"):
+                    if ev.get("message") and not private_only:
                         msg += f" ({ev['message']})"
                     j["logs"].append(msg)
                     if len(j["logs"]) > 120:
@@ -673,6 +674,16 @@ class DashboardController:
             return 200, {"ok": True, "document": doc}
 
         if method == "POST" and path == "/api/files/upload":
+            sanitize = bool(payload.get("sanitize", True))
+            raw_privacy_profile = str(payload.get("privacy_profile") or "medium").lower()
+            allowed_profiles = {"light", "medium", "high", "max_security"}
+            if raw_privacy_profile not in allowed_profiles:
+                allowed = ", ".join(sorted(allowed_profiles))
+                return 400, {"ok": False, "error": f"Invalid privacy_profile. Allowed: {allowed}."}
+            privacy_profile = raw_privacy_profile
+            if privacy_profile == "max_security":
+                sanitize = True
+
             pid = str(payload.get("principal_id") or "local_owner")
             rid = str(payload.get("root_id") or "")
             fname = Path(str(payload.get("filename") or "")).name
@@ -698,10 +709,15 @@ class DashboardController:
                     root_id=rid,
                     principal_id=pid,
                     full_reindex=False,
+                    sanitize=sanitize,
+                    privacy_profile=privacy_profile,
                     embedding_model=str(emb.get("model_id") or ""),
                     embedding_dim=int(emb.get("dimensions") or 0),
                 )
-            return 200, {"ok": True, "saved_path": str(dest), "job": job}
+            return 200, {
+                "ok": True, "saved_path": str(dest), "job": job,
+                "sanitize": sanitize, "privacy_profile": privacy_profile,
+            }
 
         if method == "GET" and path == "/api/models/status":
             settings = self.load_settings()

@@ -615,6 +615,13 @@ function renderFilesDomain() {
           ${roots.map((r) => `<option value="${esc(r.root_id)}">${esc(r.path)} (${esc(r.principal_id)})</option>`).join('')}
         </select>
       </div>
+      <div class="field" style="margin-bottom:10px;max-width:320px;">
+        <label for="upload-privacy-profile">Privacy protection</label>
+        <select id="upload-privacy-profile" class="select">
+          <option value="medium" selected>Medium</option><option value="light">Light</option>
+          <option value="high">High</option><option value="max_security">Maximum · local only</option>
+        </select>
+      </div>
       <div id="file-dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop files here or click to upload">
         <div><strong>Drop files here</strong> or click to select — saved into the target root and indexed automatically via Delta Sync.</div>
         <input id="file-upload-input" type="file" multiple style="display:none;" />
@@ -789,6 +796,7 @@ function setFileFilter(kind, val) {
 async function handleFileUploadList(fileList) {
   const rid = document.getElementById('upload-root-select')?.value || STATE.roots[0]?.root_id;
   if (!rid) { toast('warn', 'Register a root directory first.'); return; }
+  const privacyProfile = document.getElementById('upload-privacy-profile')?.value || 'medium';
   let lastJob = null;
   for (const file of Array.from(fileList || [])) {
     const buf = await file.arrayBuffer();
@@ -797,11 +805,12 @@ async function handleFileUploadList(fileList) {
     for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
     const b64 = btoa(bin);
     const { data } = await api('POST', '/api/files/upload', {
-      root_id: rid, principal_id: STATE.principalId, filename: file.name, content_base64: b64, auto_crawl: true,
+      root_id: rid, principal_id: STATE.principalId, filename: file.name, content_base64: b64,
+      auto_crawl: true, sanitize: true, privacy_profile: privacyProfile,
     });
     if (data.job) lastJob = data.job;
   }
-  toast('ok', `Uploaded ${fileList.length} file(s) and triggered Delta Sync.`);
+  toast('ok', `Uploaded ${fileList.length} file(s) with ${privacyProfile} protection and triggered Delta Sync.`);
   if (lastJob) { STATE.crawlJob = lastJob; ensureCrawlPolling(lastJob.job_id); }
   refreshDomainData();
 }
