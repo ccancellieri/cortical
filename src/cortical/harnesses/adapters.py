@@ -457,7 +457,7 @@ def plan_sync(
             "[model_providers.cortical_local]\n"
             'name = "Cortical Local / Router"\n'
             f'base_url = {json.dumps(eff_base_url)}\n'
-            'wire_api = "chat"\n'
+            'wire_api = "responses"\n'
             "request_max_retries = 4\n"
             f"stream_idle_timeout_ms = {int(orch['timeout_sec']) * 1000}\n\n"
             "[profiles.cortical_local]\n"

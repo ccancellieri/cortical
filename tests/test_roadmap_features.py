@@ -373,6 +373,9 @@ class TestModelRoleAbstractionAndWatchFix(unittest.TestCase):
         yaml_txt = render_litellm_config_yaml(cfg_lm)
         self.assertIn("model: openai/", yaml_txt)
         self.assertIn("api_base: http://127.0.0.1:1234/v1", yaml_txt)
+        orchestrator = yaml_txt.split("  - model_name: cortical-orchestrator\n", 1)[1].split("\n  - model_name:", 1)[0]
+        self.assertIn("model: openai/", orchestrator)
+        self.assertIn("api_base: http://127.0.0.1:1234/v1", orchestrator)
 
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -389,6 +392,17 @@ class TestModelRoleAbstractionAndWatchFix(unittest.TestCase):
             pi_mod = next(c for c in changes if c.path.name == "models.json")
             self.assertIn("http://127.0.0.1:1234/v1", pi_mod.content)
             self.assertIn('"lm_studio"', pi_mod.content)
+            codex_changes = plan_sync(
+                cfg_lm,
+                {"os": "macos", "total_ram_gb": 16.0, "free_ram_gb": 10.0, "unified_memory": True, "vram_gb": 11.2, "binaries": {}},
+                {"recommended_by_role": {"daily_coder": {"model_id": "local-coder", "recommended_num_ctx": 32768}}},
+                harnesses=["codex"],
+                user_paths=paths,
+                repo_root=root,
+                vault_db_path=root / "vault.db",
+            )
+            codex_config = next(c for c in codex_changes if c.path.name == "config.toml")
+            self.assertIn('wire_api = "responses"', codex_config.content)
 
             dead_cfg = copy.deepcopy(DEFAULT_CONFIG)
             dead_cfg["active_runner"] = "lm_studio"
