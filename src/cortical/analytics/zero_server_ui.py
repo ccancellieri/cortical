@@ -48,6 +48,9 @@ def render_zero_server_settings_html(snapshot: dict[str, Any]) -> str:
     .brand {{ display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; }}
     .brand-mark {{ width: 28px; height: 28px; border-radius: 8px; background: linear-gradient(135deg,#38bdf8,#818cf8); display: grid; place-items: center; font-weight: 800; color: #070b14; }}
     .topbar-pills {{ display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }}
+    body.mode-simple .adv-only {{ display: none !important; }}
+    .quick-actions {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 0 0 16px; }}
+    .quick-actions button {{ cursor: pointer; text-align: left; color: var(--text); }}
 
     .sidebar {{
       background: var(--bg-elev); border-right: 1px solid var(--border); padding: 14px 10px;
@@ -155,6 +158,7 @@ def render_zero_server_settings_html(snapshot: dict[str, Any]) -> str:
       .nav-list {{ flex-direction: row; }}
       .nav-foot, .nav-sec {{ display: none; }}
       .grid-2, .grid-3, .grid-4 {{ grid-template-columns: 1fr; }}
+      .quick-actions {{ grid-template-columns: 1fr; }}
       .dock {{ left: 16px; right: 16px; }}
     }}
   </style>
@@ -170,6 +174,7 @@ def render_zero_server_settings_html(snapshot: dict[str, Any]) -> str:
       </div>
       <div class="topbar-pills">
         <span id="pill-hw" class="pill info">💻 Detecting...</span>
+        <button id="btn-ui-mode" class="btn sm" onclick="toggleUiMode()" aria-pressed="false">Simple Mode</button>
         <button class="btn sm" onclick="openBridgeModal()" title="Link local Cortical folder or load JSON snapshot">📂 Load Snapshot / Link Folder</button>
         <button id="pill-harnesses" class="pill ok" onclick="setView('harnesses')">🔗 0/8 Harnesses</button>
         <button id="pill-vault" class="pill violet" onclick="setView('vault')">🛡️ Vault</button>
@@ -222,6 +227,7 @@ window.__CORTICAL_SNAPSHOT__ = {snap_json};
 
 const ST = {{
   snap: JSON.parse(JSON.stringify(window.__CORTICAL_SNAPSHOT__)),
+  uiMode: ['simple', 'advanced'].includes(localStorage.getItem('cortical_ui_mode')) ? localStorage.getItem('cortical_ui_mode') : 'simple',
   view: 'overview',
   settingsTab: 'general',
   targetOs: window.__CORTICAL_SNAPSHOT__?.meta?.os || 'macos',
@@ -287,6 +293,12 @@ function setView(v, opts={{}}) {{
   renderAll();
 }}
 
+function toggleUiMode() {{
+  ST.uiMode = ST.uiMode === 'simple' ? 'advanced' : 'simple';
+  localStorage.setItem('cortical_ui_mode', ST.uiMode);
+  renderAll();
+}}
+
 // ---- Persistent Top Context Bar ----
 function renderTopBar() {{
   const s = ST.snap;
@@ -313,6 +325,12 @@ function renderTopBar() {{
 }}
 
 function renderAll() {{
+  document.body.classList.toggle('mode-simple', ST.uiMode === 'simple');
+  const modeButton = document.getElementById('btn-ui-mode');
+  if (modeButton) {{
+    modeButton.textContent = ST.uiMode === 'simple' ? 'Simple Mode' : 'Advanced Mode';
+    modeButton.setAttribute('aria-pressed', String(ST.uiMode === 'advanced'));
+  }}
   renderTopBar();
   const m = document.getElementById('main');
   if (ST.view === 'overview') m.innerHTML = renderOverview();
@@ -399,6 +417,7 @@ function renderOverview() {{
   const hs = s.harnesses || [];
   const linked = hs.filter((h) => h.linked).length;
   const driftList = hs.filter((h) => h.drift);
+  const needsAttention = Math.max(0, 8 - hs.length) + hs.filter((h) => !h.linked || h.drift).length;
   const v = s.vault || {{}};
   const bench = s.bench || {{}};
   const toonSave = bench.compression_before_vs_after?.saving_vs_compact_pct ?? 64.2;
@@ -417,6 +436,12 @@ function renderOverview() {{
         </select>
         <button class="btn primary" onclick="copyText('cortical bench --compare && cortical doctor && cortical sync --dry-run', '4-step safe preflight')">📋 Copy Safe Preflight (--dry-run)</button>
       </div>
+    </div>
+
+    <div class="quick-actions" aria-label="Quick actions">
+      <button class="card" onclick="setView('vault')"><strong>⬆️ Upload &amp; Protect Files</strong><span class="hint">Keep private files protected.</span></button>
+      <button class="card" onclick="setView('prompt-studio')"><strong>✨ Ask Colleague</strong><span class="hint">Get help with a task.</span></button>
+      <button class="card" onclick="setView('harnesses')"><strong>🔧 Fix Setup &amp; Tools</strong><span class="hint">${{needsAttention === 0 ? 'All Ready' : `${{needsAttention}} Need Attention`}}</span></button>
     </div>
 
     ${{driftList.length ? `
@@ -438,7 +463,7 @@ function renderOverview() {{
       <div class="kpi"><div class="hint">TOON Compression <span class="pill ok" style="padding:1px 6px;font-size:10px;">⚡ Zero-LLM (Stdlib)</span></div><div class="kpi-val" style="color:var(--ok);">-${{toonSave}}%</div><div class="hint">vs compact JSON · 0 cloud tokens</div></div>
     </div>
 
-    <div class="card">
+    <div class="card adv-only">
       <div class="card-head">
         <h2>⚡ 1-Click Interactive Browser Demo Presets (Zero Install)</h2>
         <span class="pill ok">100% Client-Side · 0 CDNs</span>
@@ -518,7 +543,7 @@ function renderOverview() {{
       </div>
     </div>
 
-    <div class="card">
+    <div class="card adv-only">
       <div class="card-head">
         <h2>📚 Synchronized Architecture Decision Records (docs/adr ↔ GitHub)</h2>
         <span class="pill info">${{(s.adrs||[]).length}} ADRs indexed</span>
@@ -1090,6 +1115,18 @@ function renderVault() {{
         <button class="btn" onclick="copyText('cortical watch', 'cortical watch')">👁 Copy Watch Queue CLI</button>
         <button class="btn primary" onclick="copyText('cortical ingest /path/to/file.pdf --policy auto --profile medium', 'cortical ingest')">📋 Copy Ingest CLI</button>
       </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>🧩 Installed Agent Skills (${{(ST.snap.skills || []).length}})</h2></div>
+      ${{(ST.snap.skills || []).map((skill) => `
+        <div class="qa-card" style="margin-top:8px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div><strong>${{esc(skill.title)}}</strong><div class="hint mono">@${{esc(skill.id)}}</div></div>
+            <button class="btn sm" onclick="copyText('@${{esc(skill.id)}}', 'Skill name copied')">Copy @${{esc(skill.id)}}</button>
+          </div>
+          <div class="hint" style="margin-top:6px;">${{esc(skill.description)}}</div>
+        </div>`).join('') || '<div class="hint">No installed skills found.</div>'}}
     </div>
 
     <div class="card">

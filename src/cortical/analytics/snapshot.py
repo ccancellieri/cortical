@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import platform
 import re
+import subprocess
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -22,6 +23,7 @@ from ..hardware.context_window import compute_dynamic_num_ctx
 from ..hardware.models import list_all_models, recommend_models_for_hardware
 from ..hardware.probe import classify_hardware_tier
 from ..harnesses.adapters import ALL_HARNESSES, get_harness_presend_matrix, plan_sync, resolve_user_paths
+from ..privacy.sanitizer import classify_and_sanitize
 from ..roles import resolve_all_roles, resolve_role_model
 
 HARNESS_INSTALL_RECIPES: dict[str, dict[str, str]] = {
@@ -124,6 +126,79 @@ COMPOSER_META: list[dict[str, Any]] = [
 def _tilde(p: Path) -> str:
     raw, home = str(p), str(Path.home())
     return "~" + raw[len(home):] if raw.startswith(home) else raw
+
+
+def _sanitize_skill_metadata(skill_id: str, title: str, description: str) -> Optional[dict[str, str]]:
+    try:
+        values = [
+            str(classify_and_sanitize("\n" + value, policy="fail_closed", profile="high").get("sanitized_text") or "").strip()
+            for value in (title, description)
+        ]
+        safe_id = str(classify_and_sanitize("\n" + skill_id, policy="fail_closed", profile="high").get("sanitized_text") or "").strip()
+    except Exception:  # noqa: BLE001
+        return None
+    if safe_id != skill_id:
+        return None
+    return {"id": skill_id, "title": values[0][:160], "description": values[1][:160]}
+
+
+def _public_skill_files(repo_root: Path, skill_files: list[Path]) -> list[Path]:
+    try:
+        result = subprocess.run(
+            ["git", "ls-files", "--", ".agents/skills/*/SKILL.md"],
+            cwd=repo_root, check=True, capture_output=True, text=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return []
+    tracked = set(result.stdout.splitlines())
+    return [path for path in skill_files if path.relative_to(repo_root).as_posix() in tracked]
+
+
+def _read_skill_frontmatter(skill_file: Path) -> dict[str, str]:
+    try:
+        with skill_file.open(encoding="utf-8", errors="ignore") as stream:
+            lines = stream.read(8192).splitlines()
+    except OSError:
+        return {}
+    if not lines or lines[0].strip() != "---":
+        return {}
+    fields: dict[str, str] = {}
+    current = ""
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        match = re.match(r"^(name|title|description):\s*(.*)$", line)
+        if match:
+            current, value = match.groups()
+            value = value.strip().strip("\"'")
+            fields[current] = "" if current == "description" and value in {">", "|", ">-", "|-"} else value
+        elif current == "description" and line[:1].isspace():
+            fields[current] += " " + line.strip()
+    return fields
+
+
+def _collect_skills(repo_root: Path, *, public_only: bool = False) -> list[dict[str, str]]:
+    """Collect bounded, sanitized skill frontmatter for the dashboard snapshot."""
+    skills_dir = Path(repo_root) / ".agents" / "skills"
+    if not skills_dir.is_dir():
+        return []
+    skills: list[dict[str, str]] = []
+    skill_files = sorted(skills_dir.glob("*/SKILL.md"))[:100]
+    if public_only:
+        skill_files = _public_skill_files(Path(repo_root).resolve(), skill_files)
+    for skill_file in skill_files:
+        fields = _read_skill_frontmatter(skill_file)
+        if not fields:
+            continue
+        skill_id = fields.get("name") or skill_file.parent.name
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{1,100}", skill_id):
+            continue
+        title = fields.get("title") or skill_id
+        description = re.sub(r"\s+", " ", fields.get("description", "")).strip()[:1000]
+        safe_skill = _sanitize_skill_metadata(skill_id, title, description)
+        if safe_skill:
+            skills.append(safe_skill)
+    return skills
 
 
 def scan_repo_adrs(repo_root: Optional[Path] = None) -> list[dict[str, str]]:
@@ -509,4 +584,5 @@ def build_dashboard_snapshot(
         "roi": roi_data,
         "bench": bench,
         "adrs": scan_repo_adrs(root),
+        "skills": _collect_skills(root, public_only=public_docs),
     }

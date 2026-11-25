@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from cortical.analytics.dashboard import export_static_dashboard
-from cortical.analytics.snapshot import build_dashboard_snapshot, scan_repo_adrs
+from cortical.analytics.snapshot import _collect_skills, build_dashboard_snapshot, scan_repo_adrs
 from cortical.config import DEFAULT_CONFIG
 
 
@@ -26,6 +26,7 @@ class TestZeroServerDashboard(unittest.TestCase):
         self.assertEqual(pub["vault"]["max_context_share_pct"], 15.0)
         self.assertNotIn("/Users/", pub["meta"]["repo_display"])
         self.assertGreaterEqual(len(pub["adrs"]), 7)
+        self.assertIn("skills", pub)
 
         loc = build_dashboard_snapshot(config=DEFAULT_CONFIG, repo_root=repo_root, public_docs=False)
         self.assertTrue(any(len(h["planned_changes"]) > 0 for h in loc["harnesses"]))
@@ -35,6 +36,12 @@ class TestZeroServerDashboard(unittest.TestCase):
             html = s_path.read_text(encoding="utf-8")
             self.assertTrue(h_path.is_file())
             self.assertIn("window.__CORTICAL_SNAPSHOT__", html)
+            self.assertIn("cortical_ui_mode", html)
+            self.assertIn('id="btn-ui-mode"', html)
+            self.assertIn("body.mode-simple .adv-only", html)
+            self.assertIn("Upload &amp; Protect Files", html)
+            self.assertIn("Ask Colleague", html)
+            self.assertIn("Fix Setup &amp; Tools", html)
             self.assertIn("Overview &amp; Quick Setup", html)
             self.assertIn("Services &amp; Harnesses", html)
             self.assertIn("Models &amp; Hardware Tuner", html)
@@ -48,6 +55,26 @@ class TestZeroServerDashboard(unittest.TestCase):
             self.assertIn("ADR-007", html)
             self.assertIn("routing.enforce_cloud_budget", html)
             self.assertIn("routing.prefer_local_offload", html)
+
+    def test_skill_snapshot_metadata_is_bounded_and_sanitized(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            skill = Path(tmp) / ".agents" / "skills" / "sample-skill" / "SKILL.md"
+            skill.parent.mkdir(parents=True)
+            skill.write_text(
+                "---\nname: sample-skill\ntitle: Sample Skill\n"
+                "description: Contact secret@example.com with sk-abcdefghijklmnop "
+                + ("x" * 200)
+                + "\n---\nPrivate body content must not be collected.\n",
+                encoding="utf-8",
+            )
+            skills = _collect_skills(Path(tmp))
+            self.assertEqual(len(skills), 1)
+            self.assertEqual(skills[0]["id"], "sample-skill")
+            self.assertEqual(skills[0]["title"], "Sample Skill")
+            self.assertLessEqual(len(skills[0]["description"]), 160)
+            self.assertNotIn("secret@example.com", skills[0]["description"])
+            self.assertNotIn("sk-abcdefghijklmnop", skills[0]["description"])
+            self.assertNotIn("Private body content", skills[0]["description"])
 
     def test_optional_cloud_budget_enforcement_and_default_high_budget(self) -> None:
         import json
