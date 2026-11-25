@@ -366,6 +366,10 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
                     "type": "string",
                     "description": "Target profile/harness (pi, argon, neon, hybrid, general, claude-code, codex, antigravity, opencode, dsh).",
                 },
+                "repo_root": {
+                    "type": "string",
+                    "description": "Optional repository or workspace root path (defaults to discovered workspace root or cwd).",
+                },
                 "issue": {"type": "integer", "description": "Optional GitHub Issue number to anchor repository context on."},
                 "resume": {"type": "boolean", "default": False, "description": "Resume from the latest saved loop memory snapshot."},
                 "browser": {
@@ -421,6 +425,17 @@ class CorticalMCPServer:
         is_remote = remote_orchestrator_active(cfg) and bool((cfg.get("orchestrator") or {}).get("strict_remote_privacy", True))
         terms = list((cfg.get("privacy") or {}).get("custom_terms") or [])
         return is_remote, terms
+
+    def _resolve_next_prompt_paths(self, raw_root: str = "") -> tuple[Path, Path]:
+        from .workspace import discover_workspace_root
+
+        eff_root = (
+            Path(raw_root).expanduser().resolve()
+            if raw_root.strip()
+            else (discover_workspace_root() or Path.cwd().resolve())
+        )
+        eff_data = (eff_root / ".cortical_data") if (eff_root / ".cortical_data").is_dir() else self.vault.db_path.parent
+        return eff_root, eff_data
 
     def _dispatch_tool(self, name: str, args: dict[str, Any]) -> Any:
         if name == "cortical_vault_read":
@@ -610,6 +625,7 @@ class CorticalMCPServer:
 
             cfg = load_cortical_config()
             req_mode = str(args.get("mode") or "auto")
+            eff_root, eff_data = self._resolve_next_prompt_paths(str(args.get("repo_root") or ""))
             return run_next_prompt_flow(
                 str(args.get("seed") or ""),
                 mode=req_mode,
@@ -625,8 +641,9 @@ class CorticalMCPServer:
                 resume=bool(args.get("resume", False)),
                 timeout_sec=float(args.get("timeout_sec") or 180.0),
                 open_browser=(req_mode == "browser"),
+                repo_root=eff_root,
                 vault_db=self.vault.db_path,
-                data_dir=self.vault.db_path.parent,
+                data_dir=eff_data,
                 config=cfg,
             )
         raise ValueError(f"Unknown tool: {name}")
@@ -717,14 +734,16 @@ class CorticalMCPServer:
                 elif pname == "cortical-next-prompt":
                     from .composers.prompt_studio import run_next_prompt_flow
 
+                    eff_root, eff_data = self._resolve_next_prompt_paths(str(pargs.get("repo_root") or ""))
                     flow = run_next_prompt_flow(
                         str(pargs.get("seed") or ""),
                         mode="auto",
                         target=pargs.get("target"),
                         resume=not bool(str(pargs.get("seed") or "").strip()),
                         open_browser=False,
+                        repo_root=eff_root,
                         vault_db=self.vault.db_path,
-                        data_dir=self.vault.db_path.parent,
+                        data_dir=eff_data,
                     )
                     txt = flow["prompt"]
                 else:

@@ -263,7 +263,7 @@ class TestPromptStudioAndEphemeralElicitor(unittest.TestCase):
             self.assertIn("irreversibility", risky["confidence_gate"]["triggered_gates"])
             self.assertLess(risky["confidence_gate"]["confidence_score"], 0.50)
 
-            # MCP Tool + Native MCP Prompt verification
+            # MCP Tool + Native MCP Prompt verification (including explicit repo_root)
             mcp = CorticalMCPServer(vault_db=db_path)
             t_call = mcp.handle_request({
                 "jsonrpc": "2.0",
@@ -271,11 +271,12 @@ class TestPromptStudioAndEphemeralElicitor(unittest.TestCase):
                 "method": "tools/call",
                 "params": {
                     "name": "cortical_next_prompt",
-                    "arguments": {"seed": "Verify cortical doctor JSON output", "mode": "auto", "target": "argon"},
+                    "arguments": {"seed": "Verify cortical doctor JSON output", "mode": "auto", "target": "argon", "repo_root": str(root)},
                 },
             })
             self.assertFalse(t_call["result"]["isError"])
             self.assertIn("Argon", t_call["result"]["structuredContent"]["prompt"])
+            self.assertTrue(t_call["result"]["structuredContent"]["loop_memory_path"].startswith(str(data_dir.resolve())))
 
             p_list = mcp.handle_request({"jsonrpc": "2.0", "id": 2, "method": "prompts/list", "params": {}})
             prompt_names = [p["name"] for p in p_list["result"]["prompts"]]
