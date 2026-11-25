@@ -319,3 +319,13 @@ python -m unittest discover -s tests -p "test_cortical.py"
 - **Staff Tech Communicator Gate:** Adopted `staff-tech-communicator` (`cortical_local_offload` + `hygiene_check.py --channel <linkedin|github>`) across all outbound LinkedIn posts and GitHub PRs/Discussions (zero em-dashes, zero curly quotes, zero invisible Unicode, zero AI-ese).
 - **LinkedIn Scheduled Queue Updated:** Rewrote and re-saved both scheduled LinkedIn posts (`Fri, Nov 27, 9:00 AM` & `Mon, Nov 30, 9:00 AM`) with clear 3-second human hooks and 16:9 HD cover images matching Post 1.
 - **7 Live Upstream Contributions Submitted:** `punkpeye/awesome-mcp-servers#20684`, `anomalyco/opencode#66329`, `unslothai/unsloth#19457`, `BerriAI/litellm#54384`, `earendil-works/pi#12530`, `oraios/serena#2301`, `rtk-ai/rtk#5295`.
+
+## 2026-11-25 — Shared Router Recovery & Codex Provider Alignment (Issue #69)
+- Keep automatic router startup opt-in through `router.enabled`; when an enabled Cortical MCP server starts, reuse a healthy endpoint or start the installed LiteLLM router.
+- macOS service installation uses a per-user LaunchAgent with config and logs under `~/Library/Application Support/Cortical/router`; manual `start`/`stop` respect the installed service. The launch command supplies LiteLLM's explicit local weak-key opt-in because its newer proxy boot check exits with `EX_CONFIG` otherwise.
+- Dashboard probes now show copyable start, service-install, and status commands. Codex sync emits `wire_api = "responses"` and preserves the existing default model; users opt into the `cortical_local` profile separately.
+- Observed verification: Python syntax compilation passed; the installed LaunchAgent reached `running`, `cortical router service status` reported healthy outside the workspace network sandbox, and `/v1/models` returned model data. Unit tests were not run in this session.
+
+## 2026-11-25 — On-Demand Ollama Recovery (Issue #70)
+- On a local model call, reuse a healthy Ollama endpoint; if it is unavailable, Cortical starts the installed Ollama process only when the selected runner is enabled and its endpoint is loopback. Never auto-install or stop an externally managed Ollama process.
+- LiteLLM router checks its Ollama upstream on startup, including when the router itself is already healthy. The spawned Ollama process is detached from the harness; readiness polling is bounded and returns an endpoint-specific error on timeout.

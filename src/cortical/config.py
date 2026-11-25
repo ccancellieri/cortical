@@ -584,7 +584,13 @@ def invoke_configured_runner(
         return reply
 
     if r_type == "ollama":
+        from .hardware.runner_service import ensure_ollama_available
+
         _, _, base = resolve_active_runner_endpoint(cfg, runner_name=r_name, v1=False)
+        availability = ensure_ollama_available(cfg, runner_name=r_name)
+        if not availability.get("ok"):
+            detail = str(availability.get("error") or "Ollama is unavailable.")
+            raise _format_runner_unavailable_error(r_name, f"{base}/api/chat", model, OSError(detail))
         if num_ctx is not None:
             eff_num_ctx = max(2048, int(num_ctx))
         else:
