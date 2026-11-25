@@ -515,7 +515,16 @@ def _cmd_setup(args: argparse.Namespace) -> int:
 
 
 def _cmd_router(args: argparse.Namespace) -> int:
-    from .composers.router import ensure_litellm_installed, router_status, start_router, stop_router, write_litellm_config
+    from .composers.router import (
+        ensure_litellm_installed,
+        install_router_service,
+        router_service_status,
+        router_status,
+        start_router,
+        stop_router,
+        uninstall_router_service,
+        write_litellm_config,
+    )
 
     cfg = load_cortical_config()
     act = args.router_action
@@ -527,6 +536,14 @@ def _cmd_router(args: argparse.Namespace) -> int:
         res = start_router(cfg, enable_in_config=True)
     elif act == "stop":
         res = stop_router()
+    elif act == "service":
+        service_action = args.service_action
+        if service_action == "install":
+            res = install_router_service(cfg)
+        elif service_action == "uninstall":
+            res = uninstall_router_service()
+        else:
+            res = router_service_status()
     else:
         res = router_status(cfg)
     if args.json:
@@ -882,7 +899,8 @@ def build_parser() -> argparse.ArgumentParser:
     rec.set_defaults(func=_cmd_reconcile)
 
     rtr = sub.add_parser("router", help="Install, configure, start/stop or inspect local LiteLLM HTTP router")
-    rtr.add_argument("router_action", choices=["setup", "start", "stop", "status"])
+    rtr.add_argument("router_action", choices=["setup", "start", "stop", "status", "service"])
+    rtr.add_argument("service_action", nargs="?", choices=["install", "status", "uninstall"])
     rtr.add_argument("--json", action="store_true")
     rtr.set_defaults(func=_cmd_router)
 

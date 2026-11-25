@@ -817,6 +817,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=9122)
     args, _ = parser.parse_known_args(argv)
+    from .config import load_cortical_config
+    from .composers.router import ensure_router_available
+
+    router_config = load_cortical_config()
+    if bool((router_config.get("router") or {}).get("enabled", False)):
+        router_result = ensure_router_available(router_config)
+        if not router_result.get("ok"):
+            print(f"[cortical] Router unavailable: {router_result.get('error', 'unknown error')}", file=sys.stderr)
     server = CorticalMCPServer(vault_db=args.vault_db)
     if args.transport == "streamable-http":
         serve_streamable_http(server, host=args.host, port=args.port)

@@ -23,6 +23,11 @@
   - `cortical-deep` -> `qwen3.8:27b-iq2_xxs` (`7.2 GB`, `32K` ctx, `9.70 tok/s`) — deep reasoning & architectural review without swap/OOM pressure.
   - `qwen2.5:1.5b` (`1.0 GB`) / `minicpm-ocr:latest` (`2.0 GB`) — router/NER & vision OCR.
 
+### Optional Persistent Router Service (macOS)
+- The router remains opt-in. To keep it available to `pi`, Codex, and other harnesses across IDE shutdowns and router crashes, install the per-user `launchd` agent with `cortical router service install`.
+- Inspect it with `cortical router service status`; stop it with `cortical router stop`; remove the login service with `cortical router service uninstall`.
+- `launchd` starts the router at login and restarts it after an unexpected exit. `cortical router start` starts the installed service when present, otherwise it keeps using the detached process mode.
+
 ---
 
 ## 3. Specialized Anti-Regression Prompt for `pi` / `unsloth`

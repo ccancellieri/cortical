@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import plistlib
 import shutil
 import signal
 import subprocess
@@ -13,7 +14,7 @@ from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlparse
 
-from ..config import default_data_dir, load_cortical_config, resolve_orchestrator_spec, save_cortical_config
+from ..config import default_data_dir, load_cortical_config, resolve_active_runner_endpoint, resolve_orchestrator_spec, save_cortical_config
 from ..hardware.context_window import DEFAULT_MODEL_CONTEXT_WINDOWS, compute_adaptive_timeout, compute_dynamic_num_ctx
 
 
@@ -178,8 +179,7 @@ def render_litellm_config_yaml(config: Optional[dict[str, Any]] = None, *, hw: O
         fallbacks.append('{"cortical-orchestrator": ["cortical-deep", "cortical-fast"]}')
     else:
         o_target = deep if orch["model"] in {"cortical-deep", "cortical-orchestrator", "local-default"} else orch["model"]
-        o_ctx, o_sec = _ctx_and_timeout(o_target)
-        lines.extend(_ollama_model_yaml("cortical-orchestrator", o_target, ollama_base, o_ctx, o_sec))
+        lines.extend(_emit_local_entry("cortical-orchestrator", o_target))
 
     if os.environ.get("OPENROUTER_API_KEY"):
         or_model = str(((cfg.get("router") or {}).get("openrouter_model")) or "openrouter/google/gemini-2.5-flash")
@@ -240,6 +240,60 @@ def router_status(config: Optional[dict[str, Any]] = None, data_dir: Optional[Pa
     }
 
 
+def ensure_router_available(config: Optional[dict[str, Any]] = None, data_dir: Optional[Path] = None) -> dict[str, Any]:
+    """Uses a healthy external router or starts Cortical's installed router when enabled."""
+    cfg = config or load_cortical_config()
+    status = router_status(cfg, data_dir)
+    if status["healthy"]:
+        if status["enabled"]:
+            upstream = _ensure_local_router_upstream(cfg)
+            if not upstream.get("ok"):
+                return {"ok": False, "started": False, "error": upstream.get("error"), **status}
+        external_owner = not (sys.platform == "darwin" and _launch_agent_path().is_file())
+        status.update({
+            "ok": True,
+            "started": False,
+            "managed_externally": external_owner,
+            "managed_by": "external_or_manual" if external_owner else "launchd",
+        })
+        return status
+    if not bool((cfg.get("router") or {}).get("enabled", False)):
+        return {"ok": False, "started": False, "error": "Router is disabled in Cortical configuration.", **status}
+    if not resolve_router_bin(data_dir):
+        return {"ok": False, "started": False, "error": "LiteLLM is not installed; run `cortical router setup` first.", **status}
+    started = start_router(cfg, data_dir, enable_in_config=False)
+    started["started"] = bool(started.get("ok") and not started.get("already_running"))
+    started["managed_externally"] = False
+    return started
+
+
+def _ensure_local_router_upstream(config: dict[str, Any]) -> dict[str, Any]:
+    runner_name, runner_type, _ = resolve_active_runner_endpoint(config, v1=False)
+    if runner_type != "ollama":
+        return {"ok": True, "started": False, "skipped": True}
+    from ..hardware.runner_service import ensure_ollama_available
+
+    return ensure_ollama_available(config, runner_name=runner_name)
+
+
+def _start_installed_router_service(config: dict[str, Any], data_dir: Path, host: str, port: int, service_path: Path) -> dict[str, Any]:
+    loaded = subprocess.run(["launchctl", "print", _launchd_target()], capture_output=True, text=True)
+    if loaded.returncode:
+        launch = subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(service_path)], capture_output=True, text=True)
+    elif "state = running" in loaded.stdout:
+        launch = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+    else:
+        launch = subprocess.run(["launchctl", "kickstart", "-k", _launchd_target()], capture_output=True, text=True)
+    if launch.returncode:
+        return {"ok": False, "error": (launch.stderr or launch.stdout).strip(), **router_status(config, data_dir)}
+    for _ in range(25):
+        time.sleep(0.4)
+        status = router_status(config, data_dir)
+        if status["healthy"]:
+            return {"ok": True, "already_running": False, "managed_by_service": True, **status}
+    return {"ok": False, "error": f"Router service failed to become healthy on {host}:{port}", **router_status(config, data_dir)}
+
+
 def start_router(config: Optional[dict[str, Any]] = None, data_dir: Optional[Path] = None, *, enable_in_config: bool = True) -> dict[str, Any]:
     cfg = config or load_cortical_config()
     dd = Path(data_dir or default_data_dir())
@@ -253,12 +307,20 @@ def start_router(config: Optional[dict[str, Any]] = None, data_dir: Optional[Pat
         cfg["router"]["provider"] = "litellm"
         save_cortical_config(cfg)
 
+    upstream = _ensure_local_router_upstream(cfg)
+    if not upstream.get("ok"):
+        return {"ok": False, "error": f"Router upstream unavailable: {upstream.get('error') or 'unknown error'}"}
+
     st = router_status(cfg, dd)
     if st["healthy"]:
         return {"ok": True, "already_running": True, **st}
 
     host = _router_host(cfg)
     port = _router_port(cfg)
+    service_path = _launch_agent_path()
+    if sys.platform == "darwin" and service_path.is_file():
+        return _start_installed_router_service(cfg, dd, host, port, service_path)
+
     log_path = dd / "router.log"
     with log_path.open("a", encoding="utf-8") as logf:
         proc = subprocess.Popen(
@@ -280,6 +342,9 @@ def start_router(config: Optional[dict[str, Any]] = None, data_dir: Optional[Pat
 
 
 def stop_router(data_dir: Optional[Path] = None) -> dict[str, Any]:
+    if sys.platform == "darwin" and _launch_agent_path().is_file():
+        proc = subprocess.run(["launchctl", "bootout", _launchd_target()], capture_output=True, text=True)
+        return {"ok": proc.returncode == 0, "stopped": proc.returncode == 0, "managed_by_service": True, "error": (proc.stderr or proc.stdout).strip() if proc.returncode else ""}
     dd = Path(data_dir or default_data_dir())
     pid_file = dd / "router.pid"
     if not pid_file.is_file():
@@ -292,3 +357,115 @@ def stop_router(data_dir: Optional[Path] = None) -> dict[str, Any]:
             pass
     pid_file.unlink(missing_ok=True)
     return {"ok": True, "stopped": True, "pid": raw}
+
+
+ROUTER_LAUNCHD_LABEL = "com.cortical.router"
+
+
+def _launch_agent_path() -> Path:
+    return Path.home() / "Library" / "LaunchAgents" / f"{ROUTER_LAUNCHD_LABEL}.plist"
+
+
+def _launch_service_data_dir() -> Path:
+    return Path.home() / "Library" / "Application Support" / "Cortical" / "router"
+
+
+def _launchd_target() -> str:
+    return f"gui/{os.getuid()}/{ROUTER_LAUNCHD_LABEL}"
+
+
+def _write_router_launch_agent(bin_path: str, config_path: Path, service_dir: Path, host: str, port: int) -> Path:
+    plist_path = _launch_agent_path()
+    plist_path.parent.mkdir(parents=True, exist_ok=True)
+    service_dir.mkdir(parents=True, exist_ok=True)
+    log_path = service_dir / "router.log"
+    service = {
+        "Label": ROUTER_LAUNCHD_LABEL,
+        "ProgramArguments": ["/usr/bin/env", "LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY=true", bin_path,
+                             "--config", str(config_path), "--host", host, "--port", str(port)],
+        "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 10,
+        "WorkingDirectory": str(service_dir), "StandardOutPath": str(log_path), "StandardErrorPath": str(log_path),
+    }
+    plist_path.write_bytes(plistlib.dumps(service))
+    return plist_path
+
+
+def router_service_status(data_dir: Optional[Path] = None) -> dict[str, Any]:
+    """Reports whether the macOS login service is installed and loaded."""
+    if sys.platform != "darwin":
+        return {"ok": False, "supported": False, "error": "Cortical router service management currently supports macOS only."}
+    plist_path = _launch_agent_path()
+    loaded = False
+    if plist_path.is_file():
+        proc = subprocess.run(["launchctl", "print", _launchd_target()], capture_output=True, text=True)
+        loaded = proc.returncode == 0
+    status = router_status(data_dir=data_dir)
+    manager = "launchd" if loaded else ("external_or_manual" if status["healthy"] else "none")
+    return {
+        "ok": True,
+        "supported": True,
+        "installed": plist_path.is_file(),
+        "loaded": loaded,
+        "healthy": status["healthy"],
+        "managed_by": manager,
+        "url": status["url"],
+        "plist": str(plist_path),
+    }
+
+
+def install_router_service(config: Optional[dict[str, Any]] = None, data_dir: Optional[Path] = None) -> dict[str, Any]:
+    """Installs a per-user launchd agent that starts and keeps LiteLLM available."""
+    if sys.platform != "darwin":
+        return {"ok": False, "supported": False, "error": "Cortical router service management currently supports macOS only."}
+    cfg = config or load_cortical_config()
+    dd = Path(data_dir or default_data_dir())
+    inst = ensure_litellm_installed(dd)
+    if not inst.get("ok"):
+        return inst
+    service_dir = _launch_service_data_dir()
+    cfg_yaml = write_litellm_config(cfg, service_dir)
+    cfg.setdefault("router", {})
+    cfg["router"]["enabled"] = True
+    cfg["router"]["provider"] = "litellm"
+    save_cortical_config(cfg)
+
+    host = _router_host(cfg)
+    port = _router_port(cfg)
+    plist_path = _write_router_launch_agent(str(inst["bin"]), cfg_yaml, service_dir, host, port)
+    subprocess.run(["launchctl", "bootout", _launchd_target()], capture_output=True, text=True)
+    proc = subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(plist_path)], capture_output=True, text=True)
+    if proc.returncode:
+        return {"ok": False, "installed": True, "error": (proc.stderr or proc.stdout).strip(), "plist": str(plist_path)}
+    for _ in range(25):
+        time.sleep(0.4)
+        status = router_status(cfg, dd)
+        if status["healthy"]:
+            return {"ok": True, "installed": True, "loaded": True, "healthy": True, "plist": str(plist_path), "url": status["url"]}
+    return {
+        "ok": False,
+        "installed": True,
+        "loaded": True,
+        "healthy": False,
+        "error": f"Router service did not become healthy on {host}:{port}",
+        "plist": str(plist_path),
+    }
+
+
+def uninstall_router_service() -> dict[str, Any]:
+    """Unloads and removes the per-user macOS router service."""
+    if sys.platform != "darwin":
+        return {"ok": False, "supported": False, "error": "Cortical router service management currently supports macOS only."}
+    plist_path = _launch_agent_path()
+    loaded = subprocess.run(["launchctl", "print", _launchd_target()], capture_output=True, text=True)
+    proc = subprocess.run(["launchctl", "bootout", _launchd_target()], capture_output=True, text=True) if loaded.returncode == 0 else None
+    existed = plist_path.is_file()
+    if proc is not None and proc.returncode:
+        return {"ok": False, "installed": existed, "error": (proc.stderr or proc.stdout).strip(), "plist": str(plist_path)}
+    plist_path.unlink(missing_ok=True)
+    return {
+        "ok": proc is None or proc.returncode == 0,
+        "installed": False,
+        "unloaded": proc is not None and proc.returncode == 0,
+        "plist": str(plist_path),
+        "removed": existed,
+    }
