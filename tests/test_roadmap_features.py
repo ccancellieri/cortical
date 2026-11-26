@@ -423,5 +423,68 @@ class TestModelRoleAbstractionAndWatchFix(unittest.TestCase):
             self.assertIn("Undo anytime: cortical sync --rollback", buf.getvalue())
 
 
+class TestHarnessedPreContainerWorkflow(unittest.TestCase):
+    def test_pre_container_init_sync_dry_run_and_sanitize(self) -> None:
+        import io
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            home = root / "home"
+            home.mkdir()
+            workspace = root / "workspace"
+            workspace.mkdir()
+            sandbox_mount = root / "sandbox_mount"
+            secret_file = workspace / "notes.md"
+            secret_file.write_text(
+                "Contact alice@acme.example with key sk-1234567890abcdef1234567890\n",
+                encoding="utf-8",
+            )
+
+            with mock.patch("pathlib.Path.home", return_value=home):
+                buf_init = io.StringIO()
+                with mock.patch("sys.stdout", buf_init):
+                    rc_init = cli_main(["init", "--path", str(workspace), "-y", "--no-gitignore", "--json"])
+                self.assertEqual(rc_init, 0)
+                init_out = json.loads(buf_init.getvalue())
+                self.assertTrue((workspace / ".corticalignore").is_file())
+                self.assertTrue(init_out["ok"])
+                self.assertTrue(init_out["corticalignore_created"])
+
+                buf_sync = io.StringIO()
+                with mock.patch("sys.stdout", buf_sync):
+                    rc_sync = cli_main([
+                        "sync",
+                        "--repo-root",
+                        str(workspace),
+                        "--db",
+                        str(root / "vault.db"),
+                        "--dry-run",
+                        "--json",
+                    ])
+                self.assertEqual(rc_sync, 0)
+                sync_out = json.loads(buf_sync.getvalue())
+                self.assertTrue(sync_out["dry_run"])
+
+                buf_san = io.StringIO()
+                with mock.patch("sys.stdout", buf_san):
+                    rc_san = cli_main([
+                        "sanitize",
+                        str(secret_file),
+                        "--output-dir",
+                        str(sandbox_mount),
+                        "--privacy-profile",
+                        "medium",
+                        "--json",
+                    ])
+                self.assertEqual(rc_san, 0)
+                san_out = json.loads(buf_san.getvalue())
+                self.assertEqual(san_out["files_sanitized"], 1)
+
+            sanitized_text = (sandbox_mount / "notes.md").read_text(encoding="utf-8")
+            self.assertNotIn("alice@acme.example", sanitized_text)
+            self.assertNotIn("sk-1234567890abcdef1234567890", sanitized_text)
+            self.assertIn("[EMAIL_1]", sanitized_text)
+
+
 if __name__ == "__main__":
     unittest.main()

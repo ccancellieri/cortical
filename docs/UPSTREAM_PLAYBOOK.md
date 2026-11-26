@@ -43,5 +43,25 @@ Every upstream contribution below follows **ADR-012** (Value-First Contract): so
 
 ### 7. `drmikecrowe/harnessed` & `BerriAI/litellm` (`#49`, `#51`)
 - **Target:** `https://github.com/drmikecrowe/harnessed` (discussions/PR) & `https://github.com/BerriAI/litellm` (custom guardrail callback example)
-- **Pain Point Solved:** Containerized meta-harnesses and HTTP routers need a lightweight, zero-dependency `fail_closed` pre-call guardrail preventing raw secrets (`sk-`, `AIza`, `ghp_`, `AKIA`) and local-only vault files from reaching remote providers.
-- **Ready Artifact:** `cortical hooks install --target litellm` (`~/.cortical/hooks/litellm_cortical_guard.py`) + `cortical profile export` (`cortical-profile/v1`).
+- **Pain Point Solved:** Containerized meta-harnesses and HTTP routers need a lightweight, zero-dependency `fail_closed` pre-call guardrail preventing raw secrets (`sk-`, `AIza`, `ghp_`, `AKIA`) and local-only vault files from reaching remote providers, plus hardware-safe `num_ctx` sizing before container launch.
+- **Ready Artifact (`#51` LiteLLM):** `cortical hooks install --target litellm` (`~/.cortical/hooks/litellm_cortical_guard.py`) + `cortical profile export` (`cortical-profile/v1`).
+- **Reproducible Pre-Container Wrapper (`#49` `harnessed`, tested in `TestHarnessedPreContainerWorkflow`):**
+  ```bash
+  WORKSPACE="${1:-$PWD}"
+  SANDBOX_MOUNT="${WORKSPACE}/.cortical_sandbox_mount"
+
+  cortical init --path "$WORKSPACE" -y
+  cortical sync --repo-root "$WORKSPACE" --dry-run --json >/dev/null
+  cortical sanitize "$WORKSPACE" --recursive --output-dir "$SANDBOX_MOUNT" --privacy-profile medium --json
+  # Launch harnessed against the sanitized mount:
+  # harnessed --workspace "$SANDBOX_MOUNT"
+  ```
+- **Draft Discussion / PR Body (`#49`, sanitized via `hygiene_check.py --channel github --fix`):**
+  > ### Context
+  > Containerizing CLI and TUI agents with `harnessed` protects the host filesystem and process space. However, mounted workspace files still expose raw secrets (`sk-`, `ghp_`, `AKIA`) and PII to remote LLM APIs, and local Ollama containers still hit OOMs or silent `num_ctx=4096` truncation when model context windows are not sized to host VRAM.
+  >
+  > ### Complementary Pre-Container Layer
+  > [Cortical](https://github.com/ccancellieri/cortical) (`dependencies = []`, Python 3.10+ stdlib only) works as a zero-daemon pre-flight step before launching a `harnessed` container:
+  > 1. Initialize ignore rules across harnesses (`cortical init -y`).
+  > 2. Plan declarative MCP/harness config sync and hardware-aware `num_ctx` sizing (`cortical sync --dry-run --json`).
+  > 3. Materialize a pseudonymized mount directory (`cortical sanitize`) so the containerized agent never reads raw credentials or PII.
