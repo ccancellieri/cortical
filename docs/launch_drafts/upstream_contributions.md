@@ -4,7 +4,7 @@ All outbound Pull Requests and Show & Tell Discussions below were drafted with C
 
 ---
 
-## Live Submitted Contributions (7 Total)
+## Live Submitted Contributions (8 Total)
 
 | # | Repository | Type | Live URL | Core Technical Value |
 | --- | --- | --- | --- | --- |
@@ -15,3 +15,4 @@ All outbound Pull Requests and Show & Tell Discussions below were drafted with C
 | **5** | `earendil-works/pi` | **Community Discussion (#12530)** | https://github.com/earendil-works/pi/discussions/12530 | Pre-send Office/PDF PII sanitizer (`cortical-intercept.ts`), dynamic `models.json` `num_ctx` sync preventing `max_tokens=1` clamp, and `3.48M` local-token ROI reader. |
 | **6** | `oraios/serena` | **Show & Tell Discussion (#2301)** | https://github.com/oraios/serena/discussions/2301 | Reproducible 4-layer token benchmark (`scripts/stack_benchmark.py`): Serena AST (`-95.79%`) + RTK (`-51.35%`) + lossless TOON (`-78.12%`) + local file offload (`-95.80%`). |
 | **7** | `rtk-ai/rtk` | **Show & Tell Discussion (#5295)** | https://github.com/rtk-ai/rtk/discussions/5295 | Empirical composition benchmark showing how `rtk` (`-51.35%` on `git log -n 30`) stacks cleanly with LSP symbol reads, lossless `TOON`, and local privacy vault. |
+| **8** | `drmikecrowe/harnessed` | **Issue (#673)** | https://github.com/drmikecrowe/harnessed/issues/673 | Pre-container `cortical init && cortical sync --dry-run && cortical sanitize` wrapper for PII/secret redaction and hardware-safe `num_ctx` pre-flight. |

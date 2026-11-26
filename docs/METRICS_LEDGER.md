@@ -19,7 +19,7 @@ Single source of truth for **Cortical** (`https://github.com/ccancellieri/cortic
 | **Lean 8-Tool MCP Handshake** | **`4.26–4.74 ms`** (`ingest+read`, `8` core tools incl. `cortical_next_prompt` + opt-in `5`-tool `cortical-wiki` + 10 semantic `@role:*` slots) | `< 10 ms` | `cortical bench --compare` |
 | **Tier 1B 27B Auto-Context (`pi`)** | **`65,536` ctx** (`@role:deep_reasoner`, `9.08 GiB` Metal VRAM, `timeout=600s`, `reasoning_effort=none`) | `0` timeouts / `0` truncations | `pi -p --no-session --model router/cortical-deep` + `ollama /api/ps` |
 | **Real-World `pi` Local Offload (`01a20890`)** | **`3,481,633` local tokens** (`3,452,912` in + `28,721` out, `$0` cloud cost) | `>= 80%` local offload | `~/.pi/agent/sessions/...01a20890...jsonl` |
-| **GitHub Issues Resolved** | **`65` closed / `5` open** (`70` total) | `>= 90%` core issues closed | `gh issue list --state all --limit 100` |
+| **GitHub Issues Resolved** | **`66` closed / `4` open** (`70` total) | `>= 90%` core issues closed | `gh issue list --state all --limit 100` |
 
 ### B. Demo Friction KPIs
 
@@ -38,7 +38,7 @@ Single source of truth for **Cortical** (`https://github.com/ccancellieri/cortic
 | `earendil-works/pi` | Coding Harness | `#47` (Closed) | `cortical-intercept.ts` + `cortical-global.ts` shipped |
 | `LiteLLM` / `OmniRoute` / `CCR` | Local Router | `#51` (Closed) | `litellm_cortical_guard.py` shipped in `hooks.py` |
 | `Serena` + `RTK` + `context-mode` + `TOON` | Token Stack | `#48` (Closed) | Composable benchmark & interop guide shipped + PRs submitted |
-| `drmikecrowe/harnessed` | Meta-Harness | `#49` (Open) | Pre-container wrapper tested + Discussion/PR draft ready for review |
+| `drmikecrowe/harnessed` | Meta-Harness | `#49` (Closed) | Pre-container wrapper tested + `drmikecrowe/harnessed#673` submitted |
 | `unslothai/unsloth` / Ollama docs | Local Quant | `#50` (Closed) | Variable-quant `auto_ctx` (`65K`/`98K`) recipe shipped + PR submitted |
 
 ### D. Distribution & Adoption KPIs (`gh api`)
