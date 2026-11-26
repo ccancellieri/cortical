@@ -51,6 +51,15 @@ def render_zero_server_settings_html(snapshot: dict[str, Any]) -> str:
     body.mode-simple .adv-only {{ display: none !important; }}
     .quick-actions {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 0 0 16px; }}
     .quick-actions button {{ cursor: pointer; text-align: left; color: var(--text); }}
+    .dropzone {{
+      border: 2px dashed var(--border); border-radius: 12px; padding: 18px; text-align: center;
+      background: rgba(15, 23, 42, 0.45); transition: border-color 0.15s, background 0.15s; cursor: pointer;
+    }}
+    .dropzone:hover, .dropzone:focus-visible, .dropzone.dragover {{
+      border-color: var(--accent); background: rgba(56, 189, 248, 0.08); outline: none;
+    }}
+    .filter-bar {{ display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }}
+    .empty-cta {{ text-align: center; padding: 20px 12px; color: var(--muted); }}
 
     .sidebar {{
       background: var(--bg-elev); border-right: 1px solid var(--border); padding: 14px 10px;
@@ -173,6 +182,7 @@ def render_zero_server_settings_html(snapshot: dict[str, Any]) -> str:
         <span class="pill info">Zero-Server</span>
       </div>
       <div class="topbar-pills">
+        <span id="pill-mode" class="pill info" title="Static snapshot mode never modifies local files until you link a folder or run cortical apply">📄 Snapshot Mode (Read/Plan)</span>
         <span id="pill-hw" class="pill info">💻 Detecting...</span>
         <button id="btn-ui-mode" class="btn sm" onclick="toggleUiMode()" aria-pressed="false">Simple Mode</button>
         <button class="btn sm" onclick="openBridgeModal()" title="Link local Cortical folder or load JSON snapshot">📂 Load Snapshot / Link Folder</button>
@@ -240,6 +250,8 @@ const ST = {{
   pendingModels: [],
   planHarnesses: [],
   privacySampleText: '',
+  vaultSearch: '',
+  vaultFilter: 'all',
   promptStudio: {{
     persona: 'colleague',
     detailTier: 'medium',
@@ -304,7 +316,24 @@ function renderTopBar() {{
   const s = ST.snap;
   const hw = s.hardware || {{}};
   const cls = hw.classification || {{}};
-  const isDemo = s.meta?.mode === 'demo' && !ST.dirHandle;
+  const isLiveApi = s.meta?.mode === 'live_api';
+  const isDemo = !ST.dirHandle && !isLiveApi;
+  const modeEl = document.getElementById('pill-mode');
+  if (modeEl) {{
+    if (isLiveApi) {{
+      modeEl.className = 'pill ok';
+      modeEl.textContent = '🟢 Live API Mode';
+      modeEl.title = 'Connected to local Cortical HTTP control plane.';
+    }} else if (ST.dirHandle) {{
+      modeEl.className = 'pill ok';
+      modeEl.textContent = '📁 Linked Folder Mode (Direct Save)';
+      modeEl.title = 'Linked to ' + ST.dirHandle.name + ': saves config and vault inbox files directly.';
+    }} else {{
+      modeEl.className = 'pill info';
+      modeEl.textContent = '📄 Snapshot Mode (Read/Plan)';
+      modeEl.title = 'Static read/plan mode: changes are previewed and exported as cortical-plan.json; no local files are modified automatically.';
+    }}
+  }}
   const hwEl = document.getElementById('pill-hw');
   hwEl.className = 'pill ' + (isDemo ? 'warn' : 'info');
   hwEl.innerHTML = isDemo
@@ -569,34 +598,60 @@ function renderOverview() {{
 // VIEW 2: SERVICES & HARNESSES (8 Harnesses + Composed OSS Tools + Drawer)
 // =========================================================================
 function lifecycleBadge(lc) {{
-  const map = {{
-    linked_in_sync: ['ok', '✓ Linked & In-Sync'],
-    config_drift: ['warn', '⚡ Config Drift'],
-    installed_unlinked: ['info', '○ Installed (Unlinked)'],
-    not_detected: ['err', '— Not Detected'],
+  const simpleMap = {{
+    linked_in_sync: ['ok', '✓ Ready'],
+    config_drift: ['warn', '⚡ Needs Attention'],
+    installed_unlinked: ['info', '○ Needs Link'],
+    not_detected: ['err', '— Not Installed'],
   }};
-  const [c, lbl] = map[lc] || map.not_detected;
-  return `<span class="pill ${{c}}">${{lbl}}</span>`;
+  const advMap = {{
+    linked_in_sync: ['ok', '✓ Linked & In-Sync (linked_in_sync)'],
+    config_drift: ['warn', '⚡ Config Drift (config_drift)'],
+    installed_unlinked: ['info', '○ Installed Unlinked (installed_unlinked)'],
+    not_detected: ['err', '— Not Detected (not_detected)'],
+  }};
+  const [c, lbl] = (ST.uiMode === 'simple' ? simpleMap : advMap)[lc] || (ST.uiMode === 'simple' ? simpleMap.not_detected : advMap.not_detected);
+  return `<span class="pill ${{c}}" title="Technical state: ${{esc(lc || 'not_detected')}}">${{lbl}}</span>`;
+}}
+
+function planAllRepairs() {{
+  const targets = (ST.snap.harnesses || []).filter((h) => h.drift || h.lifecycle === 'installed_unlinked' || h.lifecycle === 'config_drift').map((h) => h.id);
+  ST.planHarnesses = targets;
+  renderAll();
+  toast('ok', targets.length ? (`Planned ${{targets.length}} repair(s). Run: cortical sync --dry-run`) : 'All detected harnesses are already ready.');
 }}
 
 function renderHarnesses() {{
   const hs = ST.snap.harnesses || [];
   const comps = ST.snap.composers || [];
   const backups = ST.snap.backups || [];
+  const repairCount = hs.filter((h) => h.drift || h.lifecycle === 'installed_unlinked' || h.lifecycle === 'config_drift').length;
 
   return `
     <div class="page-head">
       <div>
         <h1>🔌 Services &amp; 8 Coding Harnesses</h1>
-        <p>Install, configure, preview idempotent diffs, and maintain linked state across all 8 harnesses and composed OSS tools.</p>
+        <p>Install, link, repair, and verify all 8 coding harnesses and composed OSS tools.</p>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn primary" onclick="copyText('cortical sync --dry-run', 'sync --dry-run')">👁 Preview (--dry-run)</button>
-        <button class="btn" onclick="copyText('cortical sync', 'cortical sync (with backup)')">⟳ Apply with Backup</button>
-        <button class="btn" onclick="ST.planHarnesses = (ST.snap.harnesses||[]).filter((h)=>h.drift||h.lifecycle==='installed_unlinked').map((h)=>h.id); renderAll(); toast('ok', ST.planHarnesses.length + ' harness(es) needing repair added to apply plan')">🩹 Plan Repair for All Drift</button>
-        <button class="btn" onclick="copyText(VERIFY_REFRESH_CMD, 'verify & refresh')">✅ Verify &amp; Refresh Snapshot</button>
+        <button class="btn primary" onclick="planAllRepairs()">🩹 Plan All Repairs (${{repairCount}})</button>
+        <button class="btn" onclick="copyText('cortical sync --dry-run', 'sync --dry-run')">👁 Preview (--dry-run)</button>
+        <button class="btn adv-only" onclick="copyText('cortical sync', 'cortical sync (with backup)')">⟳ Apply with Backup</button>
+        <button class="btn adv-only" onclick="copyText(VERIFY_REFRESH_CMD, 'verify & refresh')">✅ Verify &amp; Refresh Snapshot</button>
       </div>
     </div>
+
+    ${{ST.planHarnesses.length ? `
+    <div class="card" style="border-color:var(--ok);background:rgba(52,211,153,0.06);">
+      <div class="card-head" style="margin-bottom:6px;">
+        <h2>🩹 Repair Plan Ready (${{ST.planHarnesses.length}} Harness(es))</h2>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn sm" onclick="copyText('cortical sync --dry-run', 'sync --dry-run')">📋 Copy --dry-run</button>
+          <button class="btn sm" onclick="copyText('cortical sync --rollback ' + (${{JSON.stringify(backups[0] || '<backup_id>')}}), 'rollback')">↺ Copy --rollback</button>
+        </div>
+      </div>
+      <div class="hint">Queued for atomic <code>cortical-plan.json</code>: <strong>${{ST.planHarnesses.map((id)=>esc(id)).join(', ')}}</strong>. Preview first with <code>cortical sync --dry-run</code>; undo anytime via <code>cortical sync --rollback &lt;backup_id&gt;</code>.</div>
+    </div>` : ''}}
 
     <div class="card">
       <div class="card-head">
@@ -611,17 +666,17 @@ function renderHarnesses() {{
       </div>
       <div style="overflow-x:auto;">
         <table>
-          <thead><tr><th>Harness</th><th>Lifecycle State</th><th>Channel 3 Pre-Send</th><th>Primary Config Path</th><th>Action</th></tr></thead>
+          <thead><tr><th>Harness</th><th>Status</th><th class="adv-only">Channel 3 Pre-Send</th><th class="adv-only">Primary Config Path</th><th>Action</th></tr></thead>
           <tbody>
             ${{hs.map((h) => `
               <tr class="clickable" onclick="openServiceDrawer('harness','${{esc(h.id)}}')">
                 <td><strong>${{esc(h.id)}}</strong></td>
                 <td>${{lifecycleBadge(h.lifecycle)}}</td>
-                <td>${{h.presend_verified ? '<span class="pill ok">✓ 100% Verified</span>' : '<span class="pill info">○ Channels 1 &amp; 2</span>'}}</td>
-                <td class="mono muted">${{esc(h.config_path)}}</td>
-                <td><button class="btn sm" onclick="event.stopPropagation();openServiceDrawer('harness','${{esc(h.id)}}')">Inspect &amp; Link →</button></td>
+                <td class="adv-only">${{h.presend_verified ? '<span class="pill ok">✓ 100% Verified</span>' : '<span class="pill info">○ Channels 1 &amp; 2</span>'}}</td>
+                <td class="mono muted adv-only">${{esc(h.config_path)}}</td>
+                <td><button class="btn sm ${{h.lifecycle === 'linked_in_sync' ? '' : 'primary'}}" onclick="event.stopPropagation();openServiceDrawer('harness','${{esc(h.id)}}')">${{lifecycleTitle(h.lifecycle)}} →</button></td>
               </tr>
-            `).join('')}}
+            `).join('') || '<tr><td colspan="5" class="empty-cta">No harness state loaded yet. <button class="btn sm primary" onclick="openBridgeModal()">📂 Link Cortical Folder</button></td></tr>'}}
           </tbody>
         </table>
       </div>
@@ -635,13 +690,13 @@ function renderHarnesses() {{
             <div>
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
                 <strong>${{esc(c.name)}}</strong>
-                <span class="pill ${{c.installed ? 'ok' : 'warn'}}">${{c.installed ? '✓ Installed' : '○ Not Installed'}}</span>
+                <span class="pill ${{c.installed ? 'ok' : 'warn'}}">${{c.installed ? '✓ Ready' : '○ Not Installed'}}</span>
               </div>
               <div class="hint" style="margin-top:6px;">${{esc(c.role)}}</div>
             </div>
-            <button class="btn sm" onclick="openServiceDrawer('composer','${{esc(c.id)}}')">Install / Verify Recipe →</button>
+            <button class="btn sm ${{c.installed ? '' : 'primary'}}" onclick="openServiceDrawer('composer','${{esc(c.id)}}')">${{c.installed ? 'Verify →' : 'Install →'}}</button>
           </div>
-        `).join('')}}
+        `).join('') || '<div class="empty-cta">No tools detected in snapshot. <button class="btn sm primary" data-copy="cortical tools status" data-label="tools status" onclick="copyText(this.dataset.copy, this.dataset.label)">👁 Run Safe Preview</button></div>'}}
       </div>
     </div>
   `;
@@ -690,11 +745,11 @@ function renderServiceDrawer() {{
           ${{kind === 'harness' ? lifecycleBadge(item.lifecycle) : `<span class="pill ${{item.installed ? 'ok' : 'warn'}}">${{item.installed ? '✓ Installed' : '○ Not Installed'}}</span>`}}
           <span class="pill info">OS: ${{esc(ST.targetOs)}}</span>
         </div>
-        <div>
-          <strong>OS-Aware Install / Verify Recipe (${{esc(ST.targetOs)}})</strong>
-          <pre class="code-pre" style="margin-top:6px;">${{esc(recipe)}}</pre>
+        <details>
+          <summary style="cursor:pointer;font-weight:600;">Details / CLI Recipe (${{esc(ST.targetOs)}})</summary>
+          <pre class="code-pre" style="margin-top:8px;">${{esc(recipe)}}</pre>
           <button class="btn sm" style="margin-top:6px;" data-copy="${{esc(recipe)}}" onclick="copyText(this.dataset.copy, 'install recipe')">📋 Copy Recipe</button>
-        </div>
+        </details>
         <div>
           <strong>Idempotent Config Diff Preview (${{kind === 'harness' && (item.planned_changes||[]).length ? 'Live plan_sync dry-run' : 'Template'}})</strong>
           ${{realChanges}}
@@ -1126,7 +1181,7 @@ function renderVault() {{
             <button class="btn sm" onclick="copyText('@${{esc(skill.id)}}', 'Skill name copied')">Copy @${{esc(skill.id)}}</button>
           </div>
           <div class="hint" style="margin-top:6px;">${{esc(skill.description)}}</div>
-        </div>`).join('') || '<div class="hint">No installed skills found.</div>'}}
+        </div>`).join('') || '<div class="empty-cta">No installed skills found yet. <button class="btn sm primary" data-view="prompt-studio" onclick="setView(this.dataset.view)">✨ Ask Colleague to Curate One</button></div>'}}
     </div>
 
     <div class="card">
@@ -1176,45 +1231,81 @@ function renderVault() {{
         <h2>⬆️ Interactive Zero-Server Upload &amp; Redaction Studio</h2>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
           <span class="pill ok">⚡ Text/OOXML/PDF: Zero-LLM (Stdlib)</span>
-          <span class="pill info">🧠 Image OCR: Local Runner (@role:vision)</span>
+          <span class="pill info adv-only">🧠 Image OCR: Local Runner (@role:vision)</span>
           <span class="pill ${{ST.dirHandle ? 'ok' : 'info'}}">${{ST.dirHandle ? '✓ Linked to ' + esc(ST.dirHandle.name) + '/vault_inbox' : 'Browser Preview + CLI Fallback'}}</span>
         </div>
       </div>
       <div class="grid-4">
         <div class="field"><label for="vu-tags">Task Tags (comma-separated)</label><input id="vu-tags" class="input mono" placeholder="cv, finance, architecture" /></div>
         <div class="field"><label for="vu-terms">Custom Redact Terms</label><input id="vu-terms" class="input" placeholder="ProjectX, SecretCorp" /></div>
-        <div class="field"><label for="vu-policy">Policy</label><select id="vu-policy" class="select"><option value="auto">auto</option><option value="fail_closed">fail_closed</option><option value="fail_open">fail_open</option></select></div>
-        <div class="field"><label for="vu-profile">Profile</label><select id="vu-profile" class="select"><option value="medium">medium (Chat-Safe)</option><option value="max_security">max_security (Local-Only)</option><option value="low">low</option><option value="max_context">max_context</option></select></div>
+        <div class="field adv-only"><label for="vu-policy">Policy</label><select id="vu-policy" class="select"><option value="auto">auto</option><option value="fail_closed">fail_closed</option><option value="fail_open">fail_open</option></select></div>
+        <div class="field">
+          <label for="vu-profile">Privacy Protection Level</label>
+          <select id="vu-profile" class="select" onchange="const h=document.getElementById('vu-profile-hint'); if(h) h.textContent=this.options[this.selectedIndex].dataset.desc;">
+            <option value="medium" selected data-desc="Medium — Chat-Safe: PII &amp; secrets masked; safe for general AI chat.">Medium — Chat-Safe, PII masked</option>
+            <option value="light" data-desc="Light — Masks direct contacts &amp; IDs while keeping full context.">Light — Contacts masked, full context</option>
+            <option value="high" data-desc="High — Strict redaction with minimal high-level summary only.">High — Strict redaction, minimal summary</option>
+            <option value="max_security" data-desc="Max Security — 100% Local-Only: blocked from all cloud AI egress.">Max Security — 100% Local-Only, blocked from cloud</option>
+          </select>
+        </div>
       </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-        <button class="btn primary sm" onclick="document.getElementById('vu-files').click()">📄 Select Files (Multi-File)</button>
-        <button class="btn sm" onclick="document.getElementById('vu-dir').click()">📁 Select Directory (Recursive)</button>
+      <div id="vu-profile-hint" class="hint" style="margin-bottom:10px;">Medium — Chat-Safe: PII &amp; secrets masked; safe for general AI chat.</div>
+      <div id="vault-dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop files or folders here, or press Enter to select files"
+           ondragover="event.preventDefault();this.classList.add('dragover')"
+           ondragleave="this.classList.remove('dragover')"
+           ondrop="event.preventDefault();this.classList.remove('dragover');handleVaultUpload(event.dataTransfer.files)"
+           onkeydown="if(event.key==='Enter'||event.key===' '){{event.preventDefault();document.getElementById('vu-files').click();}}">
+        <div><strong>📥 Drag &amp; Drop Files or Folders Here</strong></div>
+        <div class="hint" style="margin:4px 0 10px;">Masks Email, Phone, IBAN, API keys &amp; custom terms 100% locally in-browser; queues to <code>vault_inbox/</code> when linked.</div>
+        <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+          <button type="button" class="btn primary sm" onclick="event.stopPropagation();document.getElementById('vu-files').click()">📄 Select Files</button>
+          <button type="button" class="btn sm" onclick="event.stopPropagation();document.getElementById('vu-dir').click()">📁 Select Folder</button>
+        </div>
         <input id="vu-files" type="file" multiple style="display:none;" onchange="handleVaultUpload(this.files)" />
         <input id="vu-dir" type="file" webkitdirectory directory multiple style="display:none;" onchange="handleVaultUpload(this.files)" />
-        <span class="hint">Masks Email, Phone, IBAN, API keys &amp; custom terms 100% locally in-browser; queues to <code>vault_inbox/</code> when linked.</span>
       </div>
     </div>
 
+    ${{(() => {{
+      const q = (ST.vaultSearch || '').trim().toLowerCase();
+      const filteredAliases = aliases.filter((a) => {{
+        if (ST.vaultFilter === 'chat_safe' && a.local_only) return false;
+        if (ST.vaultFilter === 'local_only' && !a.local_only) return false;
+        if (!q) return true;
+        return (a.alias || '').toLowerCase().includes(q) || (a.source_name || '').toLowerCase().includes(q) || (a.sanitized_preview || '').toLowerCase().includes(q);
+      }});
+      return `
     <div class="card">
-      <div class="card-head"><h2>Vaulted Aliases (${{aliases.length}})</h2><span class="hint">Raw unmasked secrets are never embedded in static HTML.</span></div>
+      <div class="card-head">
+        <h2>Vaulted Aliases (${{filteredAliases.length}} / ${{aliases.length}})</h2>
+        <span class="hint">Raw unmasked secrets are never embedded in static HTML.</span>
+      </div>
+      <div class="filter-bar">
+        <input id="vu-search" class="input" style="max-width:260px;" placeholder="Search alias, file, or preview..." value="${{esc(ST.vaultSearch)}}" oninput="ST.vaultSearch=this.value;renderAll();const el=document.getElementById('vu-search');if(el){{el.focus();el.setSelectionRange(el.value.length,el.value.length);}}" />
+        <button class="btn sm ${{ST.vaultFilter==='all'?'primary':''}}" onclick="ST.vaultFilter='all';renderAll()">All (${{aliases.length}})</button>
+        <button class="btn sm ${{ST.vaultFilter==='chat_safe'?'primary':''}}" onclick="ST.vaultFilter='chat_safe';renderAll()">🛡️ Chat-Safe</button>
+        <button class="btn sm ${{ST.vaultFilter==='local_only'?'primary':''}}" onclick="ST.vaultFilter='local_only';renderAll()">🔒 Local-Only</button>
+      </div>
       <table>
-        <thead><tr><th>Alias / URI</th><th>Policy &amp; Profile</th><th>Masked</th><th>Tokens</th><th>Sanitized Preview</th></tr></thead>
+        <thead><tr><th>Alias / URI</th><th>Privacy Status</th><th class="adv-only">Masked</th><th class="adv-only">Tokens</th><th>Sanitized Preview</th><th>Copy</th></tr></thead>
         <tbody>
-          ${{aliases.map((a) => `
+          ${{filteredAliases.map((a) => `
             <tr>
               <td class="mono"><strong>@private:${{esc(a.alias)}}</strong><div class="hint">${{esc(a.source_name)}}</div></td>
               <td>
                 <span class="pill ${{a.local_only ? 'err' : 'ok'}}">${{a.local_only ? '🔒 Local-Only' : '🛡️ Chat-Safe'}}</span>
-                <span class="pill info">${{esc(a.resolved_policy)}} / ${{esc(a.profile)}}</span>
+                <span class="pill info adv-only">${{esc(a.resolved_policy)}} / ${{esc(a.profile)}}</span>
               </td>
-              <td>${{a.entity_count}}</td>
-              <td class="mono">${{a.tokens_est}} (${{esc(a.format_used)}})</td>
-              <td class="hint" style="max-width:360px;">${{esc(a.sanitized_preview)}}</td>
+              <td class="adv-only">${{a.entity_count}}</td>
+              <td class="mono adv-only">${{a.tokens_est}} (${{esc(a.format_used)}})</td>
+              <td class="hint" style="max-width:340px;">${{esc(a.sanitized_preview)}}</td>
+              <td><button class="btn sm" onclick="copyText('@private:${{esc(a.alias)}}', 'Copied @private:${{esc(a.alias)}}')">📋 Copy</button></td>
             </tr>
-          `).join('') || '<tr><td colspan="5" class="muted">No aliases in snapshot. Run <code>cortical ingest &lt;file&gt;</code> or link your Cortical folder.</td></tr>'}}
+          `).join('') || `<tr><td colspan="6" class="empty-cta">${{aliases.length ? 'No aliases match your filter.' : 'No protected files yet.'}} <button class="btn sm primary" onclick="${{aliases.length ? "ST.vaultSearch='';ST.vaultFilter='all';renderAll()" : "document.getElementById('vu-files').click()"}}">${{aliases.length ? 'Reset Filter' : '📄 Drop or Select Your First File'}}</button></td></tr>`}}
         </tbody>
       </table>
-    </div>
+    </div>`;
+    }})()}}
   `;
 }}
 
