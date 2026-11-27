@@ -31,3 +31,4 @@
 - **Chrome Remote Debugging (`:9222`):** Non-destructive `--autoConnect` + Task Tab Groups via `cortical browser status` / `chrome-devtools` MCP; never kill personal browser sessions.
 
 - **Local Harness Hygiene (`pi` / `opencode` / `dsh`):** Never overwrite official `server.json` or `glama.json` registry schemas with ad-hoc fields, never leave scratch issue-comment files in `.github/`, and prefer batched commands (`cortical doctor --json`, `cortical reconcile --dry-run --json`) over repetitive `bash` loops.
+- **Contractual Provider Constraint (`pi` vs Antigravity):** NEVER configure, enable, install (`pi-antigravity`), or route Antigravity models/OAuth accounts inside `pi` (`~/.pi/agent/settings.json`, `~/.pi/agent/models.json`, `~/.pi/agent/auth.json`); doing so violates Antigravity contractual constraints. In `pi`, exclusively use local/configured providers (`router/*`, `ollama/*`) or user-owned authorized endpoints.
