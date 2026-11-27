@@ -130,22 +130,51 @@ _LITELLM_GUARD_PY = """\"\"\"LiteLLM Custom Callback Guardrail: fail-closed remo
 from __future__ import annotations
 
 import re
+from urllib.parse import urlparse
 
 _SECRET_RE = re.compile(r"\\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pous]_[a-zA-Z0-9]{20,}|AKIA[0-9A-Z]{16})\\b")
+_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _is_local_deployment(payload: dict) -> bool:
+    api_base = str(
+        payload.get("api_base")
+        or (payload.get("litellm_params") or {}).get("api_base")
+        or ""
+    ).strip()
+    if api_base:
+        host = (urlparse(api_base).hostname or "").lower()
+        return host in _LOCAL_HOSTS
+    model = str(payload.get("model") or "").lower()
+    return model.startswith(("ollama", "cortical-", "local-", "qwen", "minicpm"))
+
+
+def _extract_payload_text(payload: dict) -> str:
+    parts = []
+    for key in ("messages", "input", "instructions", "system"):
+        val = payload.get(key)
+        if val is not None:
+            parts.append(str(val))
+    return "\\n".join(parts)
+
+
+def _enforce_fail_closed(payload: dict) -> dict:
+    if _is_local_deployment(payload):
+        return payload
+    text = _extract_payload_text(payload)
+    if _SECRET_RE.search(text) or "Documents/Cortical/vault" in text or "LOCAL-ONLY max_security" in text:
+        raise ValueError("Cortical Fail-Closed Guard: sensitive/local-only payload blocked from remote LiteLLM dispatch.")
+    return payload
 
 
 class CorticalPrivacyGuardrail:
     \"\"\"Blocks unmasked API secrets / private vault paths from traversing remote LiteLLM endpoints.\"\"\"
 
+    async def async_pre_call_deployment_hook(self, kwargs, call_type):  # noqa: D401
+        return _enforce_fail_closed(kwargs)
+
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):  # noqa: D401
-        model = str(data.get("model") or "").lower()
-        is_local = model.startswith(("ollama", "cortical-", "local-", "qwen", "minicpm"))
-        if is_local:
-            return data
-        text = str(data.get("messages") or "")
-        if _SECRET_RE.search(text) or "Documents/Cortical/vault" in text or "LOCAL-ONLY max_security" in text:
-            raise ValueError("Cortical Fail-Closed Guard: sensitive/local-only payload blocked from remote LiteLLM dispatch.")
-        return data
+        return _enforce_fail_closed(data)
 
 
 proxy_handler_instance = CorticalPrivacyGuardrail()

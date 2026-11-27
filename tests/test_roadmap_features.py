@@ -486,5 +486,50 @@ class TestHarnessedPreContainerWorkflow(unittest.TestCase):
             self.assertIn("[EMAIL_1]", sanitized_text)
 
 
+class TestLiteLLMGuardrailHardening(unittest.TestCase):
+    def test_deployment_hook_hostname_validation_and_multi_endpoint_fields(self) -> None:
+        import asyncio
+        import importlib.util
+
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            install_harness_hooks(home=home, os_name="macos", targets=["litellm"], dry_run=False)
+            guard_path = home / ".cortical" / "hooks" / "litellm_cortical_guard.py"
+            spec = importlib.util.spec_from_file_location("litellm_cortical_guard_test", str(guard_path))
+            mod = importlib.util.module_from_spec(spec)
+            assert spec and spec.loader
+            spec.loader.exec_module(mod)
+            guard = mod.proxy_handler_instance
+
+            secret = "sk-1234567890abcdef1234567890"
+            # 1. Local deployment via exact hostname allows secret to stay local
+            ok_local = asyncio.run(
+                guard.async_pre_call_deployment_hook(
+                    {"model": "cortical-deep", "api_base": "http://127.0.0.1:11434", "messages": [{"role": "user", "content": secret}]},
+                    "acompletion",
+                )
+            )
+            self.assertEqual(ok_local["api_base"], "http://127.0.0.1:11434")
+
+            # 2. Spoofed host like localhost.evil.com is rejected even if model looks local
+            with self.assertRaises(ValueError):
+                asyncio.run(
+                    guard.async_pre_call_deployment_hook(
+                        {"model": "ollama/qwen3.5:9b", "api_base": "https://localhost.evil.com/v1", "messages": [{"role": "user", "content": secret}]},
+                        "acompletion",
+                    )
+                )
+
+            # 3. Remote fallback deployment blocks /v1/responses input & instructions and /v1/messages system
+            for field in ("input", "instructions", "system"):
+                with self.assertRaises(ValueError):
+                    asyncio.run(
+                        guard.async_pre_call_deployment_hook(
+                            {"model": "gpt-4o", "api_base": "https://api.openai.com/v1", field: f"token {secret}"},
+                            "aresponses",
+                        )
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()
