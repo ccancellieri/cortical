@@ -302,6 +302,9 @@ const STATE = {
   fileFilterPrivacy: 'all',
   fileFilterRoot: '',
   fileFilterQuery: '',
+  filesViewMode: 'list',
+  merkleDiff: null,
+  tenantHeatmap: null,
   drawerTier: 'light',
   crawlJob: null,
   crawlPollTimer: null,
@@ -518,6 +521,98 @@ function renderMain() {
 // =========================================================================
 // DOMAIN 1: KNOWLEDGE & FILES (Merkle Explorer, Crawl Progress, Upload)
 // =========================================================================
+function setFilesViewMode(mode) {
+  STATE.filesViewMode = mode;
+  if (mode === 'merkle') {
+    api('GET', `/api/files/merkle-diff?principal_id=${encodeURIComponent(STATE.principalId)}&root_id=${encodeURIComponent(STATE.fileFilterRoot)}`)
+      .then(({ ok, data }) => {
+        STATE.merkleDiff = ok ? data : null;
+        renderMain();
+      });
+  } else if (mode === 'heatmap' && STATE.principalId === 'local_owner') {
+    api('GET', `/api/analytics/tenant-heatmap?principal_id=${encodeURIComponent(STATE.principalId)}`)
+      .then(({ ok, data }) => {
+        STATE.tenantHeatmap = ok ? data : null;
+        renderMain();
+      });
+  }
+  renderMain();
+}
+
+function renderMerkleDiffNode(node, depth = 0) {
+  if (!node) return '';
+  const colors = { added: '#34d399', modified: '#fbbf24', changed: '#fbbf24', removed: '#f87171', unchanged: 'var(--muted)' };
+  const color = colors[node.status] || 'var(--muted)';
+  const indent = depth * 16;
+  const icon = node.kind === 'dir' ? '📂' : '📄';
+  const meta = node.kind === 'dir'
+    ? `<span class="hint">(${node.changed_count}/${node.total_count} changed)</span>`
+    : `<span class="mono hint">${esc(shortHash(node.prev_hash))} → ${esc(shortHash(node.curr_hash))}</span>`;
+  const kids = (node.children || []).map((c) => renderMerkleDiffNode(c, depth + 1)).join('');
+  return `
+    <div style="margin-left:${indent}px;padding:3px 6px;border-left:2px solid ${color};margin-top:2px;font-size:12px;">
+      <span>${icon} <strong>${esc(node.name)}</strong></span>
+      <span style="color:${color};font-weight:600;margin:0 6px;">[${esc(node.status)}]</span>
+      ${meta}
+    </div>
+    ${kids}
+  `;
+}
+
+function renderMerkleDiffView() {
+  const data = STATE.merkleDiff;
+  if (!data) return `<div class="card"><div class="hint">Loading Merkle-tree diff graph…</div></div>`;
+  const roots = data.roots || [];
+  if (!roots.length) return `<div class="card"><div class="hint">No roots registered yet. Register a root and run a delta crawl to view Merkle diffs.</div></div>`;
+  return `
+    <div class="card">
+      <div class="card-head"><h2>🌳 Visual Merkle-Tree Diff Graph</h2></div>
+      ${roots.map((r) => `
+        <div style="margin-bottom:14px;padding:10px;border:1px solid var(--border);border-radius:8px;">
+          <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+            <div><strong>${esc(r.path)}</strong> <span class="hint">(${esc(r.principal_id)})</span></div>
+            <div class="mono hint">Prev: ${esc(shortHash(r.prev_merkle_root_hash))} → Curr: ${esc(shortHash(r.curr_merkle_root_hash))}</div>
+          </div>
+          <div class="hint" style="margin-bottom:8px;">
+            Added: <strong>${r.counts.added || 0}</strong> · Modified: <strong>${r.counts.modified || 0}</strong> · Removed: <strong>${r.counts.removed || 0}</strong> · Unchanged: <strong>${r.counts.unchanged || 0}</strong>
+          </div>
+          ${renderMerkleDiffNode(r.tree, 0)}
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+function renderTenantHeatmapView() {
+  const data = STATE.tenantHeatmap;
+  if (!data) return `<div class="card"><div class="hint">Loading cross-tenant coverage heatmap…</div></div>`;
+  const tenants = data.tenants || [];
+  const bgMap = { high: 'rgba(52,211,153,0.16)', medium: 'rgba(251,191,36,0.16)', low: 'rgba(248,113,113,0.16)', empty: 'rgba(148,163,184,0.10)' };
+  return `
+    <div class="card">
+      <div class="card-head">
+        <h2>🔥 Cross-Tenant Coverage Heatmap (local_owner)</h2>
+        <span class="hint">${tenants.length} tenants · ${data.summary?.total_docs || 0} docs · ${data.summary?.total_stale_roots || 0} stale roots</span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;">
+        ${tenants.map((t) => `
+          <div style="padding:12px;border:1px solid var(--border);border-radius:8px;background:${bgMap[t.heat_level] || bgMap.empty};">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <strong>${esc(t.principal_id)}</strong>
+              <span class="mono" style="font-size:12px;">${t.heat_score}%</span>
+            </div>
+            <div class="hint" style="margin:4px 0;">${esc(t.display_name)} (${esc(t.role)})</div>
+            <div style="font-size:12px;margin-top:6px;">
+              Docs: <strong>${t.doc_count}</strong> · Stale roots: <strong>${t.stale_roots}/${t.root_count}</strong><br/>
+              Citation verified: <strong>${Math.round((t.citation_verified_rate || 0) * 100)}%</strong> (${t.citation_refs_verified}/${t.citation_refs_total})
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  `;
+}
+
 function renderFilesDomain() {
   const roots = STATE.roots || [];
   const fdata = STATE.filesData || { files: [], counts: {} };
@@ -584,14 +679,29 @@ function renderFilesDomain() {
   };
   const highlightTok = (txt) => esc(txt || '(empty)').replace(/(\[(?:PERSON|PERSON_NAME|EMAIL|IBAN|TAX_ID|SECRET|PHONE|IP|CUSTOM|ORG|METADATA)_\d+\]|\[REDACTED\])/g, '<mark style="background:rgba(52,211,153,0.22);color:#6ee7b7;padding:1px 4px;border-radius:4px;">$1</mark>');
 
+  const isOwner = STATE.principalId === 'local_owner';
+  const activeMode = (!isOwner && STATE.filesViewMode === 'heatmap') ? 'list' : STATE.filesViewMode;
+  const viewSwitchHtml = `
+    <div style="display:flex;gap:6px;flex-wrap:wrap;" role="tablist" aria-label="Knowledge visualization mode">
+      <button class="btn ${activeMode === 'list' ? 'primary' : ''}" role="tab" aria-selected="${activeMode === 'list'}" onclick="setFilesViewMode('list')">📄 Files</button>
+      <button class="btn ${activeMode === 'merkle' ? 'primary' : ''}" role="tab" aria-selected="${activeMode === 'merkle'}" onclick="setFilesViewMode('merkle')">🌳 Merkle Diff Graph</button>
+      ${isOwner ? `<button class="btn ${activeMode === 'heatmap' ? 'primary' : ''}" role="tab" aria-selected="${activeMode === 'heatmap'}" onclick="setFilesViewMode('heatmap')">🔥 Tenant Heatmap</button>` : ''}
+    </div>
+  `;
+  const vizPanelHtml = activeMode === 'merkle'
+    ? renderMerkleDiffView()
+    : (activeMode === 'heatmap' ? renderTenantHeatmapView() : '');
+
   return `
     <div class="page-head">
       <div>
         <h1>📁 Knowledge &amp; Files</h1>
         <p>Manage tenant-scoped root directories, run deterministic Merkle-tree delta crawls, and inspect indexed files.</p>
       </div>
+      ${viewSwitchHtml}
     </div>
 
+    ${vizPanelHtml}
     ${progressHtml}
 
     <div class="card">

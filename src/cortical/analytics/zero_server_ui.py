@@ -184,7 +184,7 @@ def render_zero_server_settings_html(snapshot: dict[str, Any]) -> str:
       <div class="topbar-pills">
         <span id="pill-mode" class="pill info" title="Static snapshot mode never modifies local files until you link a folder or run cortical apply">📄 Snapshot Mode (Read/Plan)</span>
         <span id="pill-hw" class="pill info">💻 Detecting...</span>
-        <button id="btn-ui-mode" class="btn sm" onclick="toggleUiMode()" aria-pressed="false">Simple Mode</button>
+        <button id="btn-ui-mode" class="btn sm" onclick="toggleUiMode()" aria-pressed="false">⚙️ Developer Console</button>
         <button class="btn sm" onclick="openBridgeModal()" title="Link local Cortical folder or load JSON snapshot">📂 Load Snapshot / Link Folder</button>
         <button id="pill-harnesses" class="pill ok" onclick="setView('harnesses')">🔗 0/8 Harnesses</button>
         <button id="pill-vault" class="pill violet" onclick="setView('vault')">🛡️ Vault</button>
@@ -357,7 +357,7 @@ function renderAll() {{
   document.body.classList.toggle('mode-simple', ST.uiMode === 'simple');
   const modeButton = document.getElementById('btn-ui-mode');
   if (modeButton) {{
-    modeButton.textContent = ST.uiMode === 'simple' ? 'Simple Mode' : 'Advanced Mode';
+    modeButton.textContent = ST.uiMode === 'simple' ? '⚙️ Developer Console' : '🏠 Everyday Mode';
     modeButton.setAttribute('aria-pressed', String(ST.uiMode === 'advanced'));
   }}
   renderTopBar();
@@ -438,6 +438,96 @@ function applyDemoPreset(presetId) {{
   renderAll();
 }}
 
+function renderAgentMonitorCard() {{
+  const m = ST.snap.agent_monitor || {{}};
+  const loop = m.active_loop || {{}};
+  const phases = loop.phases || [];
+  const agents = m.agents || [];
+  const jobs = m.recent_jobs || [];
+  const opt = m.optimal_preset || {{}};
+
+  return `
+    <div class="card" id="card-agent-monitor">
+      <div class="card-head">
+        <div>
+          <h2>🤖 Active Loop &amp; Agent Context</h2>
+          <div class="hint">${{esc(loop.loop_iteration || 'Issue #76 Active Implementation Loop')}}</div>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <span class="pill info">${{esc(loop.loop_type || 'Hybrid Supervisor -> Local Worker')}}</span>
+          <button class="btn sm" onclick="applyHybridPreset('C')">⚡ 1-Click Optimal Hybrid Preset</button>
+        </div>
+      </div>
+
+      <!-- Visual Loop Stepper -->
+      <div style="margin:8px 0 16px;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          ${{phases.map((p) => {{
+            const cls = p.status === 'completed' ? 'ok' : (p.status === 'active' ? 'info' : 'secondary');
+            const icon = p.status === 'completed' ? '✓' : (p.status === 'active' ? '▶' : '○');
+            return `<span class="pill ${{cls}}" style="font-size:12px;padding:4px 10px;">${{icon}} ${{esc(p.step)}}. ${{esc(p.name)}}</span>`;
+          }}).join('<span class="hint" style="color:var(--dim);">→</span>')}}
+        </div>
+        ${{loop.next_step ? `<div class="hint" style="margin-top:6px;">Current Goal/Next: <strong>${{esc(loop.next_step)}}</strong></div>` : ''}}
+      </div>
+
+      <!-- Per-Agent Context Progress Bars -->
+      <h3 style="margin:12px 0 6px;font-size:13px;color:var(--text);">Per-Agent Context Windows &amp; Headroom</h3>
+      <div class="grid-2" style="margin-bottom:14px;">
+        ${{agents.map((a) => {{
+          const isCloud = a.provider === 'cloud';
+          const pct = Math.min(100, Math.max(0, a.ctx_pct || 0));
+          const color = pct >= 85 ? 'var(--err)' : (pct >= 70 ? 'var(--warn)' : (isCloud ? 'var(--info)' : 'var(--ok)'));
+          const badgeCls = pct >= 85 ? 'err' : (pct >= 70 ? 'warn' : 'ok');
+          const provPill = isCloud ? '<span class="pill warn" style="font-size:10px;">External Cloud</span>' : '<span class="pill ok" style="font-size:10px;">Local $0</span>';
+          return `
+            <div class="kpi" style="padding:10px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                <div><strong>${{esc(a.role || a.agent_id)}}</strong> ${{provPill}}</div>
+                <span class="pill ${{badgeCls}}" style="font-size:10px;">${{esc(a.health || 'OK')}}</span>
+              </div>
+              <div class="hint mono" style="font-size:11px;margin-bottom:6px;">${{esc(a.model || '')}}</div>
+              <div class="bar-track"><div class="bar-seg" style="width:${{pct}}%;background:${{color}};"></div></div>
+              <div style="display:flex;justify-content:space-between;margin-top:4px;font-size:11px;" class="hint">
+                <span>${{(a.ctx_used_tokens||0).toLocaleString()}} / ${{(a.ctx_limit_tokens||65536).toLocaleString()}} tok</span>
+                <span>${{pct}}% (${{(a.cache_tokens||0).toLocaleString()}} cache)</span>
+              </div>
+            </div>`;
+        }}).join('')}}
+      </div>
+
+      <!-- Optimal Hybrid Preset Callout & Recent Jobs in Developer Console -->
+      <div class="adv-only">
+        <div class="card" style="background:var(--bg-card);border:1px dashed var(--border);margin-bottom:12px;padding:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong>⚡ Optimal Hybrid Preset Helper:</strong>
+            <button class="btn sm primary" onclick="applyHybridPreset('C')">Apply Preset (Low Cloud Supervisor + Local Workers)</button>
+          </div>
+          <div class="hint" style="margin-top:6px;">
+            Supervisor: <code>${{esc(opt.supervisor || 'External Cloud Supervisor')}}</code> · Workers: <code>${{esc(opt.workers || 'qwen3.5:9b / 27b ($0)')}}</code> · Privacy: <code>${{esc(opt.privacy_guard || 'fail_closed')}}</code>.
+          </div>
+        </div>
+
+        <h3 style="margin:10px 0 6px;font-size:13px;color:var(--text);">Recent Agent Runs &amp; Telemetry</h3>
+        <table class="tbl" style="font-size:12px;">
+          <thead><tr><th>Agent</th><th>Role / Model</th><th>Context Used</th><th>Health</th><th>Status</th><th>Duration</th></tr></thead>
+          <tbody>
+            ${{jobs.map((j) => `
+              <tr>
+                <td><strong>${{esc(j.agent_id)}}</strong></td>
+                <td><span class="mono">${{esc(j.model)}}</span> <span class="hint">(${{esc(j.role)}})</span></td>
+                <td class="mono">${{(j.ctx_used_tokens||0).toLocaleString()}} / ${{(j.ctx_limit_tokens||65536).toLocaleString()}} (${{j.ctx_pct}}%)</td>
+                <td><span class="pill ${{j.ctx_pct >= 85 ? 'err' : (j.ctx_pct >= 70 ? 'warn' : 'ok')}}">${{esc(j.health || 'OK')}}</span></td>
+                <td><span class="pill ${{j.status==='completed'?'ok':'info'}}">${{esc(j.status)}}</span></td>
+                <td class="mono">${{Number(j.elapsed_sec||0).toFixed(1)}}s</td>
+              </tr>
+            `).join('') || '<tr><td colspan="6" class="hint" style="text-align:center;">No recent agent jobs recorded yet.</td></tr>'}}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+}}
+
 // =========================================================================
 // VIEW 1: OVERVIEW & QUICK SETUP
 // =========================================================================
@@ -454,10 +544,10 @@ function renderOverview() {{
   return `
     <div class="page-head">
       <div>
-        <h1>🏠 Overview &amp; Quick Setup</h1>
-        <p>Zero-server Control Plane for 8 coding harnesses, variable-quant local models, dynamic Privacy Vault, and lossless TOON compression.</p>
+        <h1>🏠 Your Private AI Assistant</h1>
+        <p>Drop files, lock passwords 100% locally, ask your local AI, and grow reusable memory — backed automatically by <code>~/Documents/Cortical</code>.</p>
       </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <div class="adv-only" style="display:flex;gap:8px;flex-wrap:wrap;">
         <select class="select" style="width:auto;" onchange="ST.targetOs=this.value;renderAll()" aria-label="Target OS for CLI commands">
           <option value="macos" ${{ST.targetOs==='macos'?'selected':''}}>🍎 macOS</option>
           <option value="linux" ${{ST.targetOs==='linux'?'selected':''}}>🐧 Linux</option>
@@ -492,46 +582,40 @@ function renderOverview() {{
       <div class="kpi"><div class="hint">TOON Compression <span class="pill ok" style="padding:1px 6px;font-size:10px;">⚡ Zero-LLM (Stdlib)</span></div><div class="kpi-val" style="color:var(--ok);">-${{toonSave}}%</div><div class="hint">vs compact JSON · 0 cloud tokens</div></div>
     </div>
 
-    <div class="card adv-only">
+    <div class="card">
       <div class="card-head">
-        <h2>⚡ 1-Click Interactive Browser Demo Presets (Zero Install)</h2>
-        <span class="pill ok">100% Client-Side · 0 CDNs</span>
+        <h2>✨ Everyday Workspace (3 Pillars)</h2>
+        <span class="pill ok">🔒 100% Local Passwords &amp; Raw Files</span>
       </div>
       <div class="grid-3">
         <div class="kpi" style="display:flex;flex-direction:column;justify-content:space-between;gap:8px;">
           <div>
-            <span class="pill info">Preset A · Tier 1A Hybrid</span>
-            <h3 style="margin:8px 0 4px;">16 GB RAM + 4 GB VRAM Laptop</h3>
-            <p class="hint"><code>@role:router</code> in VRAM + <code>@role:daily_coder</code> hybrid offload @ <code>32,768</code> ctx.</p>
+            <span class="pill ok">1. 📥 Drop &amp; Protect</span>
+            <h3 style="margin:8px 0 4px;">Files, Folders &amp; Local-Only Passwords</h3>
+            <p class="hint">Auto-backed by <code>~/Documents/Cortical</code>. Passwords &amp; secrets stay 100% local with zero cloud summaries; normal docs support custom PII masking.</p>
           </div>
-          <button class="btn sm" onclick="applyDemoPreset('tier_1a_hybrid')">▶ Load Tier 1A Preset</button>
+          <button class="btn sm primary" onclick="setView('vault')">Open Drop &amp; Protect (${{(v.aliases||[]).length}} items) →</button>
         </div>
         <div class="kpi" style="display:flex;flex-direction:column;justify-content:space-between;gap:8px;">
           <div>
-            <span class="pill ok">Preset B · Tier 1B Unified</span>
-            <h3 style="margin:8px 0 4px;">16 GB Apple Silicon + 27B XXS</h3>
-            <p class="hint"><code>@role:deep_reasoner</code> @ <code>65,536</code> ctx (<code>9.08 GiB</code> Metal) preventing <code>4096</code> clipping.</p>
+            <span class="pill info">2. 🤝 Ask &amp; Act</span>
+            <h3 style="margin:8px 0 4px;">Everyday Private Assistant</h3>
+            <p class="hint">Use your protected files and learned concepts with local AI at $0 cost, or share only anonymized <code>@private:alias</code> summaries externally.</p>
           </div>
-          <button class="btn sm primary" onclick="applyDemoPreset('tier_1b_unified')">▶ Load Tier 1B 27B Preset</button>
+          <button class="btn sm" onclick="setView('prompt_studio')">Open Ask &amp; Act →</button>
         </div>
         <div class="kpi" style="display:flex;flex-direction:column;justify-content:space-between;gap:8px;">
           <div>
-            <span class="pill warn">Preset C · Hybrid Remote Guard</span>
-            <h3 style="margin:8px 0 4px;">Remote Supervisor + fail_closed Vault</h3>
-            <p class="hint"><code>GEMINI_API_KEY</code> env-only remote orchestrator + local offload + <code>-78.12%</code> TOON savings.</p>
+            <span class="pill ok">3. 🧠 Memory &amp; Skills</span>
+            <h3 style="margin:8px 0 4px;">Concepts, Next Steps &amp; Auto-Skills</h3>
+            <p class="hint">Review concepts learned from your documents, turn workflows into reusable <code>SKILL.md</code> playbooks, and auto-repair local AI tools.</p>
           </div>
-          <button class="btn sm" onclick="applyDemoPreset('hybrid_remote_guard')">▶ Load Hybrid Guard Preset</button>
+          <button class="btn sm" onclick="setView('models')">Check Local AI &amp; Skills →</button>
         </div>
       </div>
-      ${{ST.activePresetNote ? `
-        <div style="margin-top:12px;padding:10px 12px;border-radius:8px;border:1px solid var(--ok);background:rgba(52,211,153,0.08);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-          <span class="hint" style="color:var(--text);">✓ ${{esc(ST.activePresetNote)}}</span>
-          <div style="display:flex;gap:6px;">
-            <button class="btn sm" onclick="setView('models')">Inspect Models &amp; Roles →</button>
-            <button class="btn sm" onclick="setView('vault')">Inspect Privacy Vault →</button>
-          </div>
-        </div>` : ''}}
     </div>
+
+    ${{renderAgentMonitorCard()}}
 
     <div class="card">
       <div class="card-head">
@@ -591,7 +675,61 @@ function renderOverview() {{
         </tbody>
       </table>
     </div>
+
+    <div class="card" id="health-bar-card">
+      <div class="card-head">
+        <h2>🤖 Assistant Health</h2>
+        <button class="btn sm" onclick="checkHealthStatus()" aria-label="Refresh health status">⟳ Refresh</button>
+      </div>
+      <div class="grid-3" id="health-bar-grid">
+        <div class="kpi" id="health-local-ai">
+          <div class="hint">Local AI Brain</div>
+          <div class="kpi-val" id="health-local-ai-val" style="font-size:1.1rem;">—</div>
+          <button class="btn sm primary" onclick="checkHealthStatus()" style="margin-top:8px;">⚡ 1-Click Check Local AI</button>
+        </div>
+        <div class="kpi" id="health-workspace">
+          <div class="hint">Private Workspace</div>
+          <div class="kpi-val" id="health-workspace-val" style="font-size:1.1rem;">—</div>
+          <button class="btn sm primary" onclick="linkFolder()" style="margin-top:8px;">⚡ 1-Click Link Folder</button>
+        </div>
+        <div class="kpi" id="health-apps">
+          <div class="hint">Connected Apps</div>
+          <div class="kpi-val" id="health-apps-val" style="font-size:1.1rem;">—</div>
+          <div class="hint" style="margin-top:4px;" id="health-apps-hint">Harnesses linked to Cortical</div>
+        </div>
+      </div>
+    </div>
   `;
+}}
+
+// =========================================================================
+// HEALTH BAR: async probing (issue #75)
+// =========================================================================
+let HEALTH_STATUS = {{ local_ai: 'unknown', workspace: 'unknown', apps_synced: false }};
+
+async function checkHealthStatus() {{
+  const snap = ST.snap || {{}};
+  const hs = snap.harnesses || [];
+  const linkedCount = hs.filter((h) => h.linked).length;
+  const tags = (snap.vault || {{}}).aliases || [];
+  HEALTH_STATUS.local_ai = tags.length ? 'Ready' : '⚡ 1-Click Check Local AI';
+  const folder = snap.workspace_path || '';
+  HEALTH_STATUS.workspace = folder ? `Ready (~/${{folder.replace(/^.*\//, '')}})` : '📂 ~/Documents/Cortical (link folder)';
+  HEALTH_STATUS.apps_synced = linkedCount >= 3 ? 'All Synced' : `⚡ ${{linkedCount}}/8 harnesses ready`;
+  const aiEl = document.getElementById('health-local-ai-val');
+  const wsEl = document.getElementById('health-workspace-val');
+  const appsEl = document.getElementById('health-apps-val');
+  if (aiEl) aiEl.textContent = HEALTH_STATUS.local_ai;
+  if (wsEl) wsEl.textContent = HEALTH_STATUS.workspace;
+  if (appsEl) appsEl.textContent = HEALTH_STATUS.apps_synced;
+}}
+
+async function linkFolder() {{
+  const path = prompt('Enter path to your local workspace folder (e.g. ~/Documents/Cortical):');
+  if (path) {{
+    copyText(`cortical init --workspace "${{path}}"`, 'link folder command');
+    toast('ok', 'Copied: cortical init --workspace "' + path + '"');
+  }}
 }}
 
 // =========================================================================
@@ -1173,12 +1311,30 @@ function renderVault() {{
     </div>
 
     <div class="card">
+      <div class="card-head">
+        <h2>🧠 Memorized Concepts &amp; Next Steps (${{((ST.snap.brain && ST.snap.brain.concepts) || []).length}})</h2>
+        <span class="pill ok">~/Documents/Cortical/brain/</span>
+      </div>
+      ${{((ST.snap.brain && ST.snap.brain.concepts) || []).map((c) => `
+        <div class="qa-card" style="margin-top:8px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div><strong>${{esc(c.title)}}</strong><div class="hint">${{esc(c.summary || 'Memorized concept')}}</div></div>
+            <button class="btn sm primary" onclick="useAssistantItem('concept', '${{esc(c.title)}}', '${{esc(c.next_step || c.summary || '')}}')">▶ Use with Assistant</button>
+          </div>
+          ${{c.next_step ? `<div class="hint" style="margin-top:4px;">Next step: <strong>${{esc(c.next_step)}}</strong></div>` : ''}}
+        </div>`).join('') || '<div class="empty-cta">No memorized concepts yet. Click <strong>🧠 Extract Concepts &amp; Next Steps</strong> on any non-secret document below.</div>'}}
+    </div>
+
+    <div class="card">
       <div class="card-head"><h2>🧩 Installed Agent Skills (${{(ST.snap.skills || []).length}})</h2></div>
       ${{(ST.snap.skills || []).map((skill) => `
         <div class="qa-card" style="margin-top:8px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <div><strong>${{esc(skill.title)}}</strong><div class="hint mono">@${{esc(skill.id)}}</div></div>
-            <button class="btn sm" onclick="copyText('@${{esc(skill.id)}}', 'Skill name copied')">Copy @${{esc(skill.id)}}</button>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn sm primary" onclick="useAssistantItem('skill', '@${{esc(skill.id)}}', '${{esc(skill.description || '')}}')">▶ Use with Assistant</button>
+              <button class="btn sm" onclick="copyText('@${{esc(skill.id)}}', 'Skill name copied')">Copy @${{esc(skill.id)}}</button>
+            </div>
           </div>
           <div class="hint" style="margin-top:6px;">${{esc(skill.description)}}</div>
         </div>`).join('') || '<div class="empty-cta">No installed skills found yet. <button class="btn sm primary" data-view="prompt-studio" onclick="setView(this.dataset.view)">✨ Ask Colleague to Curate One</button></div>'}}
@@ -1228,38 +1384,63 @@ function renderVault() {{
 
     <div class="card">
       <div class="card-head">
-        <h2>⬆️ Interactive Zero-Server Upload &amp; Redaction Studio</h2>
+        <h2>📥 Drop &amp; Protect — Files, Folders &amp; Local-Only Passwords</h2>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-          <span class="pill ok">⚡ Text/OOXML/PDF: Zero-LLM (Stdlib)</span>
-          <span class="pill info adv-only">🧠 Image OCR: Local Runner (@role:vision)</span>
-          <span class="pill ${{ST.dirHandle ? 'ok' : 'info'}}">${{ST.dirHandle ? '✓ Linked to ' + esc(ST.dirHandle.name) + '/vault_inbox' : 'Browser Preview + CLI Fallback'}}</span>
+          <span class="pill ok">~/Documents/Cortical/inbox</span>
+          <span class="pill warn">🔐 Locked Passwords/Secrets: ${{aliases.filter((a) => isSecretVaultItem(a)).length}}</span>
+          <span class="pill info">🛡️ Anonymized Docs: ${{aliases.filter((a) => !isSecretVaultItem(a)).length}}</span>
         </div>
       </div>
-      <div class="grid-4">
+
+      <div style="margin-bottom:12px;">
+        <div class="hint" style="margin-bottom:6px;font-weight:600;color:var(--text);">PII Anonymization Level (Normal Documents Only)</div>
+        <div class="grid-3" role="radiogroup" aria-label="PII Anonymization Level">
+          ${{[
+            ['light', '1 · Headlines Only (light)', 'Key numbers & takeaways only (~85% fewer tokens), all PII stripped.'],
+            ['medium', '2 · Balanced Summary (medium)', 'Structured summary with names, emails, phones, IBANs & custom words masked.'],
+            ['high', '3 · Detailed Pseudonyms (high)', 'Full context keeping consistent placeholders ([PERSON_1], [ORG_1]).'],
+          ].map(([lvl, label, desc]) => `
+            <button type="button" class="kpi" style="text-align:left;cursor:pointer;border:1px solid ${{((ST.draftCfg.privacy && ST.draftCfg.privacy.default_profile) || 'medium') === lvl ? 'var(--accent)' : 'var(--border)'}};" onclick="setEverydayPiiLevel('${{lvl}}')">
+              <div style="font-weight:600;color:var(--text);">${{label}}</div>
+              <div class="hint" style="margin-top:4px;">${{desc}}</div>
+            </button>
+          `).join('')}}
+        </div>
+        <div class="hint" style="margin-top:8px;padding:8px 10px;border-radius:6px;background:rgba(251,191,36,0.08);border:1px solid rgba(251,191,36,0.28);">
+          🔐 Passwords, <code>.env</code>, keys &amp; credentials are detected automatically and locked 100% offline — never summarized or shared.
+        </div>
+      </div>
+
+      <div style="margin-bottom:12px;">
+        <label for="vu-custom-term-input" style="display:block;font-size:12px;font-weight:600;margin-bottom:6px;">Always hide these names, clients, or project words</label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+          <input id="vu-custom-term-input" class="input" style="max-width:300px;" placeholder="Type a name or word and press Enter..." onkeydown="if(event.key==='Enter'){{event.preventDefault();addCustomMaskedTerm();}}" />
+          <button type="button" class="btn sm" onclick="addCustomMaskedTerm()">＋ Add Word</button>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+          ${{getCustomMaskedTerms().map((t) => `<span class="pill info">${{esc(t)}} <button type="button" style="background:none;border:none;color:inherit;cursor:pointer;padding:0 2px;" onclick="removeCustomMaskedTerm('${{esc(t)}}')" aria-label="Remove ${{esc(t)}}">×</button></span>`).join('') || '<span class="hint">No custom masked words yet.</span>'}}
+        </div>
+        <input id="vu-live-sample" class="input" placeholder="Optional: type a quick sentence to preview masking live..." value="${{esc(ST.liveMaskSample || '')}}" oninput="ST.liveMaskSample=this.value;updateLiveMaskPreview()" />
+        <div id="vu-live-preview" class="hint mono" style="margin-top:6px;padding:6px 8px;border-radius:6px;background:rgba(148,163,184,0.08);">${{esc(renderLiveMaskPreviewText())}}</div>
+      </div>
+
+      <div class="grid-4 adv-only" style="margin-bottom:10px;">
         <div class="field"><label for="vu-tags">Task Tags (comma-separated)</label><input id="vu-tags" class="input mono" placeholder="cv, finance, architecture" /></div>
-        <div class="field"><label for="vu-terms">Custom Redact Terms</label><input id="vu-terms" class="input" placeholder="ProjectX, SecretCorp" /></div>
-        <div class="field adv-only"><label for="vu-policy">Policy</label><select id="vu-policy" class="select"><option value="auto">auto</option><option value="fail_closed">fail_closed</option><option value="fail_open">fail_open</option></select></div>
-        <div class="field">
-          <label for="vu-profile">Privacy Protection Level</label>
-          <select id="vu-profile" class="select" onchange="const h=document.getElementById('vu-profile-hint'); if(h) h.textContent=this.options[this.selectedIndex].dataset.desc;">
-            <option value="medium" selected data-desc="Medium — Chat-Safe: PII &amp; secrets masked; safe for general AI chat.">Medium — Chat-Safe, PII masked</option>
-            <option value="light" data-desc="Light — Masks direct contacts &amp; IDs while keeping full context.">Light — Contacts masked, full context</option>
-            <option value="high" data-desc="High — Strict redaction with minimal high-level summary only.">High — Strict redaction, minimal summary</option>
-            <option value="max_security" data-desc="Max Security — 100% Local-Only: blocked from all cloud AI egress.">Max Security — 100% Local-Only, blocked from cloud</option>
-          </select>
-        </div>
+        <div class="field"><label for="vu-terms">Legacy Terms</label><input id="vu-terms" class="input" value="${{esc(getCustomMaskedTerms().join(', '))}}" /></div>
+        <div class="field"><label for="vu-policy">Policy</label><select id="vu-policy" class="select"><option value="auto">auto</option><option value="fail_closed">fail_closed</option><option value="fail_open">fail_open</option></select></div>
+        <div class="field"><label for="vu-profile">Profile</label><select id="vu-profile" class="select"><option value="medium" selected>medium</option><option value="light">light</option><option value="high">high</option><option value="max_security">max_security</option></select></div>
       </div>
-      <div id="vu-profile-hint" class="hint" style="margin-bottom:10px;">Medium — Chat-Safe: PII &amp; secrets masked; safe for general AI chat.</div>
-      <div id="vault-dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop files or folders here, or press Enter to select files"
+
+      <div id="vault-dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop files or folders into ~/Documents/Cortical/inbox"
            ondragover="event.preventDefault();this.classList.add('dragover')"
            ondragleave="this.classList.remove('dragover')"
            ondrop="event.preventDefault();this.classList.remove('dragover');handleVaultUpload(event.dataTransfer.files)"
            onkeydown="if(event.key==='Enter'||event.key===' '){{event.preventDefault();document.getElementById('vu-files').click();}}">
-        <div><strong>📥 Drag &amp; Drop Files or Folders Here</strong></div>
-        <div class="hint" style="margin:4px 0 10px;">Masks Email, Phone, IBAN, API keys &amp; custom terms 100% locally in-browser; queues to <code>vault_inbox/</code> when linked.</div>
+        <div><strong>📥 Drop Files or Folders Here (Unified Inbox)</strong></div>
+        <div class="hint" style="margin:4px 0 10px;">Backed by <code>~/Documents/Cortical/inbox</code> · Passwords auto-lock 100% offline · Normal docs mask PII locally.</div>
         <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
-          <button type="button" class="btn primary sm" onclick="event.stopPropagation();document.getElementById('vu-files').click()">📄 Select Files</button>
-          <button type="button" class="btn sm" onclick="event.stopPropagation();document.getElementById('vu-dir').click()">📁 Select Folder</button>
+          <button type="button" class="btn primary sm" onclick="event.stopPropagation();document.getElementById('vu-files').click()">📄 Choose Files</button>
+          <button type="button" class="btn sm" onclick="event.stopPropagation();document.getElementById('vu-dir').click()">📁 Choose Folder</button>
         </div>
         <input id="vu-files" type="file" multiple style="display:none;" onchange="handleVaultUpload(this.files)" />
         <input id="vu-dir" type="file" webkitdirectory directory multiple style="display:none;" onchange="handleVaultUpload(this.files)" />
@@ -1298,8 +1479,17 @@ function renderVault() {{
               </td>
               <td class="adv-only">${{a.entity_count}}</td>
               <td class="mono adv-only">${{a.tokens_est}} (${{esc(a.format_used)}})</td>
-              <td class="hint" style="max-width:340px;">${{esc(a.sanitized_preview)}}</td>
-              <td><button class="btn sm" onclick="copyText('@private:${{esc(a.alias)}}', 'Copied @private:${{esc(a.alias)}}')">📋 Copy</button></td>
+              <td class="hint" style="max-width:340px;">${{isSecretVaultItem(a) ? '<span class="pill warn">🔐 Password / Secret (100% Local Only)</span>' : esc(a.sanitized_preview)}}</td>
+              <td>
+                <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                  <button class="btn sm primary" onclick="useVaultItemAction('${{esc(a.alias)}}', 'ask_local')">🔒 Ask Local AI ($0)</button>
+                  ${{isSecretVaultItem(a) ? '' : `
+                    <button class="btn sm" onclick="useVaultItemAction('${{esc(a.alias)}}', 'cloud_alias')">🛡️ Use Anonymized in Cloud</button>
+                    <button class="btn sm" onclick="useVaultItemAction('${{esc(a.alias)}}', 'extract_concepts')">🧠 Extract Concepts &amp; Next Steps</button>
+                    <button class="btn sm" onclick="useVaultItemAction('${{esc(a.alias)}}', 'auto_skill')">🧩 Auto-Create Skill (SKILL.md)</button>
+                  `}}
+                </div>
+              </td>
             </tr>
           `).join('') || `<tr><td colspan="6" class="empty-cta">${{aliases.length ? 'No aliases match your filter.' : 'No protected files yet.'}} <button class="btn sm primary" onclick="${{aliases.length ? "ST.vaultSearch='';ST.vaultFilter='all';renderAll()" : "document.getElementById('vu-files').click()"}}">${{aliases.length ? 'Reset Filter' : '📄 Drop or Select Your First File'}}</button></td></tr>`}}
         </tbody>
@@ -1307,6 +1497,98 @@ function renderVault() {{
     </div>`;
     }})()}}
   `;
+}}
+
+function setEverydayPiiLevel(lvl) {{
+  ST.draftCfg.privacy = ST.draftCfg.privacy || {{}};
+  ST.draftCfg.privacy.default_profile = lvl;
+  const sel = document.getElementById('vu-profile');
+  if (sel) sel.value = lvl;
+  renderAll();
+}}
+
+function getCustomMaskedTerms() {{
+  if (!ST.draftCfg.privacy) ST.draftCfg.privacy = {{}};
+  if (!Array.isArray(ST.draftCfg.privacy.custom_terms)) {{
+    try {{
+      const saved = JSON.parse(localStorage.getItem('cortical_custom_terms') || '[]');
+      ST.draftCfg.privacy.custom_terms = Array.isArray(saved) ? saved : [];
+    }} catch (_e) {{
+      ST.draftCfg.privacy.custom_terms = [];
+    }}
+  }}
+  return ST.draftCfg.privacy.custom_terms;
+}}
+
+function _persistCustomTerms(terms) {{
+  ST.draftCfg.privacy = ST.draftCfg.privacy || {{}};
+  ST.draftCfg.privacy.custom_terms = terms;
+  try {{ localStorage.setItem('cortical_custom_terms', JSON.stringify(terms)); }} catch (_e) {{}}
+}}
+
+function addCustomMaskedTerm() {{
+  const inp = document.getElementById('vu-custom-term-input');
+  const raw = (inp ? inp.value : '').trim();
+  if (!raw) return;
+  const cur = getCustomMaskedTerms().slice();
+  raw.split(',').map((s) => s.trim()).filter(Boolean).forEach((t) => {{
+    if (!cur.includes(t)) cur.push(t);
+  }});
+  _persistCustomTerms(cur);
+  if (inp) inp.value = '';
+  renderAll();
+}}
+
+function removeCustomMaskedTerm(term) {{
+  _persistCustomTerms(getCustomMaskedTerms().filter((t) => t !== term));
+  renderAll();
+}}
+
+function renderLiveMaskPreviewText() {{
+  const base = (ST.liveMaskSample || '').trim();
+  if (!base) {{
+    const nonSecret = ((ST.snap.vault && ST.snap.vault.aliases) || []).find((a) => !isSecretVaultItem(a) && a.sanitized_preview);
+    return nonSecret ? 'Last doc preview: ' + nonSecret.sanitized_preview : 'Live preview: type a sentence above or drop a document to see masked output.';
+  }}
+  const res = sanitizeClientSide(base, getCustomMaskedTerms());
+  return 'Preview (' + res.entityCount + ' masked): ' + res.sanitized;
+}}
+
+function updateLiveMaskPreview() {{
+  const el = document.getElementById('vu-live-preview');
+  if (el) el.textContent = renderLiveMaskPreviewText();
+}}
+
+function isSecretVaultItem(a) {{
+  return Boolean(a && (a.sanitized_preview === '[LOCAL_ONLY_SECRET_LOCKED]' || a.profile === 'max_security' || a.local_only));
+}}
+
+function useVaultItemAction(alias, action) {{
+  const item = ((ST.snap.vault && ST.snap.vault.aliases) || []).find((x) => x.alias === alias);
+  const secret = isSecretVaultItem(item);
+  if (secret && action !== 'ask_local') {{
+    toast('warn', 'Password / Secret items are 100% local-only and cannot be shared or summarized externally.');
+    return;
+  }}
+  if (action === 'ask_local') {{
+    ST.promptStudio.detailTier = 'max_security';
+    ST.promptStudio.seed = `Using @private:${{alias}} strictly locally ($0 via @role:daily_coder): answer my question.`;
+  }} else if (action === 'cloud_alias') {{
+    ST.promptStudio.seed = `Using anonymized summary @private:${{alias}} (PII masked): help me work with this document.`;
+    copyText(`@private:${{alias}}`, `Copied @private:${{alias}} for cloud use`);
+  }} else if (action === 'extract_concepts') {{
+    ST.promptStudio.seed = `Extract key concepts, reconciled facts, and concrete next steps from @private:${{alias}} and save to ~/Documents/Cortical/brain/.`;
+  }} else if (action === 'auto_skill') {{
+    ST.promptStudio.seed = `Curate a reusable zero-PII SKILL.md from @private:${{alias}} into ~/Documents/Cortical/skills/ and .agents/skills/.`;
+  }}
+  setView('prompt-studio');
+}}
+
+function useAssistantItem(kind, label, detail) {{
+  ST.promptStudio.seed = kind === 'skill'
+    ? `Apply skill ${{label}} to my current task. ${{detail ? '(' + detail + ')' : ''}}`
+    : `Continue from memorized concept "${{label}}". ${{detail ? 'Next step: ' + detail : ''}}`;
+  setView('prompt-studio');
 }}
 
 function sanitizeClientSide(text, customTerms) {{

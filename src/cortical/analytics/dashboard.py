@@ -281,6 +281,7 @@ _SETTINGS_TEMPLATE = r"""<!DOCTYPE html>
     let ORIG = null;
     let BRAIN_DATA = ENV.initial_brain || null;
     let ROI_DATA = ENV.initial_roi || null;
+    let HEALTH_STATUS = { local_ai: 'unknown', workspace: 'unknown', apps_synced: false };
     let BRAIN_VIEW = 'concept';
     let BRAIN_FILE_TIER = 'l1';
     const T = (it, en) => (LANG === 'it' ? it : en);
@@ -1079,8 +1080,49 @@ _SETTINGS_TEMPLATE = r"""<!DOCTYPE html>
         </div></div>`;
     }
 
-    function renderSetupPanel(L) {
-      const linked = linkedOk();
+    function renderSetupPanel(L, HEALTH_STATUS = null) {
+      if (!HEALTH_STATUS) {
+        checkHealthStatus();
+      }
+
+      return `
+        <!-- Assistant Health & 1-Click Auto-Setup Bar (Everyday Mode Only) -->
+        ${HEALTH_STATUS.local_ai && HEALTH_STATUS.workspace && HEALTH_STATUS.apps_synced ? 
+          `
+          <div class="card" style="background:var(--card2);border-left:3px solid var(--ok);margin-bottom:16px;">
+            <h2>🤖 Assistant Health &amp; 1-Click Auto-Setup</h2>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+              ${HEALTH_STATUS ? ` 
+                `
+                <div class="card" style="background:var(--card);padding:12px;flex:1;min-width:200px;">
+                  <strong>🧠 Local AI Brain</strong>
+                  <div style="font-size:0.88rem;margin-top:4px;color:var(--ok);">${HEALTH_STATUS.local_ai}</div>
+                </div>` : 
+                `
+                <button class="btn btn-primary" onclick="checkHealthStatus()" style="flex:1;min-width:200px;background:#38bdf8;border-color:#0284c7;color:#fff;">⚡ 1-Click Check Local AI</button>`
+              }
+              ${HEALTH_STATUS.workspace ? 
+                `
+                <div class="card" style="background:var(--card);padding:12px;flex:1;min-width:200px;">
+                  <strong>📂 Private Workspace</strong>
+                  <div style="font-size:0.88rem;margin-top:4px;color:var(--ok);">${HEALTH_STATUS.workspace}</div>
+                </div>` : 
+                `
+                <button class="btn btn-primary" onclick="linkFolder()" style="flex:1;min-width:200px;background:#38bdf8;border-color:#0284c7;color:#fff;">⚡ 1-Click Link Folder</button>`
+              }
+              ${HEALTH_STATUS.apps_synced ? 
+                `
+                <div class="card" style="background:var(--card);padding:12px;flex:1;min-width:200px;">
+                  <strong>🔌 Connected Apps &amp; Skills</strong>
+                  <div style="font-size:0.88rem;margin-top:4px;color:var(--ok);">${HEALTH_STATUS.apps_synced}</div>
+                </div>` : 
+                `
+                <button class="btn btn-primary" onclick="planAllRepairs()" style="flex:1;min-width:200px;background:#38bdf8;border-color:#0284c7;color:#fff;">⚡ 1-Click Fix &amp; Sync</button>`
+              }
+            </div>
+          </div>` : ''}`;
+
+        <div class="card">
       const hs = ENV.harness_status || {};
       const names = Object.keys(PRESEND);
       const rows = names.map((h) => {
@@ -1125,6 +1167,40 @@ _SETTINGS_TEMPLATE = r"""<!DOCTYPE html>
         const k = keepLo.has(raw.toLowerCase());
         return `<mark class="${k ? 'kept' : 'hit'}" data-raw="${esc(raw)}" onclick="toggleKeep(this.dataset.raw)" title="${T('Clic: ' + (k ? 'oscura di nuovo' : 'non oscurare'), 'Click: ' + (k ? 'mask again' : 'do not mask'))}">${m}</mark>`;
       });
+    }
+
+    // --- Health Check Helper for Everyday Mode (Issue #75) ---
+    async function checkHealthStatus() {
+      const cfg = CFG || { privacy: {}, routing: {} };
+      const hw = HW_JSON?.hardware || {};
+      const tags = await fetch('http://localhost:11434/api/tags').then(r => r.ok && r.status === 200).catch(() => null);
+      HEALTH_STATUS.local_ai = tags ? 'Ready (<active local model>)' : '⚡ 1-Click Check Local AI';
+
+      try {
+        const path = window.showDirectoryPicker ? await window.showDirectoryPicker({ id: 'Cortical' }) : null;
+        HEALTH_STATUS.workspace = path ? `Ready (~/${_tilde(path)}/Documents/Cortical)` : '⚡ 1-Click Link Folder';
+      } catch {
+        HEALTH_STATUS.workspace = '📂 ~/Documents/Cortical (link folder)';
+      }
+
+      const hs = ENV.harness_status || {};
+      const linkedCount = Object.keys(hs).filter((k) => (hs[k] || {}).linked).length;
+      HEALTH_STATUS.apps_synced = linkedCount >= 3 ? 'All Synced' : `⚡ ${linkedCount}/8 harnesses ready`;
+    }
+
+    // --- Link Folder Helper (Everyday Mode) ---
+    async function linkFolder() {
+      if (!window.showDirectoryPicker) return; // Fallback message shown in UI
+      try {
+        const path = await window.showDirectoryPicker({ id: 'Cortical' });
+        CFG.workspace_dir = path;
+        persistConfigToFolder();
+        render();
+        toast('ok', `Linked to ~/${_tilde(path)}/Documents/Cortical`);
+      } catch (e) {
+        console.error(e);
+        toast('warn', 'Folder link cancelled');
+      }
     }
 
     function renderReview(L) {
@@ -1457,7 +1533,7 @@ PYTHONPATH=src .venv/bin/python -m cortical.cli sync</pre>
 
     function render() {
       const L = I18N[LANG] || I18N.en;
-      const body = TAB === 'setup' ? renderSetupPanel(L) : TAB === 'vault' ? renderVaultPanel(L) : TAB === 'brain' ? renderBrainPanel() : (TAB === 'models' ? renderModelsPanel(L) : (TAB === 'harnesses' ? renderHarnessesPanel() : renderCompressionPanel()));
+      const body = TAB === 'setup' ? renderSetupPanel(L, HEALTH_STATUS) : TAB === 'vault' ? renderVaultPanel(L) : TAB === 'brain' ? renderBrainPanel() : (TAB === 'models' ? renderModelsPanel(L) : (TAB === 'harnesses' ? renderHarnessesPanel() : renderCompressionPanel()));
       const sidebar = Object.entries(L.tabs).map(([k, lbl]) => `<button class="tab ${TAB===k?'active':''}" onclick="TAB='${k}'; render();">${lbl}</button>`).join('');
       const syncStatus = DIR_HANDLE
         ? (NEEDS_REAUTH

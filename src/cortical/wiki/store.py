@@ -321,6 +321,13 @@ class KnowledgeStore:
             for col_name, col_def in migrations:
                 if col_name not in doc_cols:
                     conn.execute(f"ALTER TABLE documents ADD COLUMN {col_name} {col_def}")
+            root_cols = {r[1] for r in conn.execute("PRAGMA table_info(roots)").fetchall()}
+            for col_name, col_def in (
+                ("prev_merkle_root_hash", "TEXT NOT NULL DEFAULT ''"),
+                ("last_diff_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ):
+                if col_name not in root_cols:
+                    conn.execute(f"ALTER TABLE roots ADD COLUMN {col_name} {col_def}")
             conn.execute(
                 """
                 INSERT OR IGNORE INTO principals (principal_id, display_name, role, isolation_policy, created_at)
@@ -722,6 +729,7 @@ class KnowledgeStore:
         }
         seen_paths: set[str] = set()
         merkle_entries: list[str] = []
+        diff_entries: list[dict[str, Any]] = []
         now = time.time()
 
         with self._connect() as conn:
@@ -782,6 +790,7 @@ class KnowledgeStore:
                     stats["files_skipped"] += 1
                     mhash = _sha256_str(f"{rel}:{prev['content_hash']}")
                     merkle_entries.append(f"{rel}:{mhash}")
+                    diff_entries.append({"rel_path": rel, "status": "unchanged", "prev_hash": mhash, "curr_hash": mhash})
                     if progress_cb:
                         progress_cb({"processed": idx, "total": total, "rel_path": rel, "action": "unchanged"})
                     continue
@@ -798,6 +807,7 @@ class KnowledgeStore:
                         stats["files_skipped"] += 1
                         mhash = _sha256_str(f"{rel}:{chash}")
                         merkle_entries.append(f"{rel}:{mhash}")
+                        diff_entries.append({"rel_path": rel, "status": "unchanged", "prev_hash": mhash, "curr_hash": mhash})
                         if progress_cb:
                             progress_cb({"processed": idx, "total": total, "rel_path": rel, "action": "unchanged"})
                         continue
@@ -877,6 +887,12 @@ class KnowledgeStore:
                     )
                 action = "modified" if prev else "added"
                 stats[action] += 1
+                diff_entries.append({
+                    "rel_path": rel,
+                    "status": action,
+                    "prev_hash": str(prev.get("merkle_hash") or "") if prev else "",
+                    "curr_hash": mhash,
+                })
                 if progress_cb:
                     progress_cb({
                         "processed": idx, "total": total, "rel_path": rel, "action": action,
@@ -889,6 +905,12 @@ class KnowledgeStore:
                         conn.execute("DELETE FROM documents_fts WHERE doc_id = ?", (prev["doc_id"],))
                         conn.execute("DELETE FROM documents WHERE doc_id = ?", (prev["doc_id"],))
                         stats["removed"] += 1
+                        diff_entries.append({
+                            "rel_path": rel,
+                            "status": "removed",
+                            "prev_hash": str(prev.get("merkle_hash") or ""),
+                            "curr_hash": "",
+                        })
 
                 merkle_root = _sha256_str("\n".join(sorted(merkle_entries))) if merkle_entries else _sha256_str("empty")
                 doc_cnt = conn.execute(
@@ -898,13 +920,15 @@ class KnowledgeStore:
                     "SELECT COALESCE(SUM(chunk_count), 0) FROM documents WHERE root_id = ? AND status = 'indexed'", (rid,)
                 ).fetchone()[0]
                 final_status = "error" if (stats["errors"] > 0 and doc_cnt == 0) else "synced"
+                diff_payload = json.dumps({"captured_at": now, "entries": diff_entries}, ensure_ascii=False)
                 conn.execute(
                     """
                     UPDATE roots
-                    SET status = ?, last_crawl_at = ?, merkle_root_hash = ?, doc_count = ?, chunk_count = ?
+                    SET status = ?, last_crawl_at = ?, prev_merkle_root_hash = merkle_root_hash,
+                        merkle_root_hash = ?, last_diff_json = ?, doc_count = ?, chunk_count = ?
                     WHERE root_id = ?
                     """,
-                    (final_status, now, merkle_root, int(doc_cnt), int(chunk_cnt), rid),
+                    (final_status, now, merkle_root, diff_payload, int(doc_cnt), int(chunk_cnt), rid),
                 )
             else:
                 merkle_root = _sha256_str("\n".join(sorted(merkle_entries))) if merkle_entries else _sha256_str("empty")
@@ -1367,4 +1391,178 @@ class KnowledgeStore:
             "modified_count": nav["counts"].get("modified", 0),
             "error_count": nav["counts"].get("error", 0),
             "chunk_count": sum(int(r.get("chunk_count") or 0) for r in roots),
+        }
+
+    # ---- Visual Merkle-Tree Diff Graph & Cross-Tenant Coverage Heatmap (Issue #18) ----
+
+    @staticmethod
+    def _build_merkle_diff_tree(entries: list[dict[str, Any]]) -> dict[str, Any]:
+        root_node: dict[str, Any] = {"name": "/", "path": "", "kind": "dir", "children": {}}
+        for item in sorted(entries, key=lambda e: str(e.get("rel_path") or "")):
+            parts = [p for p in str(item.get("rel_path") or "").split("/") if p]
+            if not parts:
+                continue
+            cur = root_node
+            prefix: list[str] = []
+            for part in parts[:-1]:
+                prefix.append(part)
+                cur = cur["children"].setdefault(
+                    part,
+                    {"name": part, "path": "/".join(prefix), "kind": "dir", "children": {}},
+                )
+            cur["children"][parts[-1]] = {
+                "name": parts[-1],
+                "path": "/".join(parts),
+                "kind": "file",
+                "status": str(item.get("status") or "unchanged"),
+                "prev_hash": str(item.get("prev_hash") or ""),
+                "curr_hash": str(item.get("curr_hash") or ""),
+            }
+
+        def _finalize(node: dict[str, Any]) -> dict[str, Any]:
+            if node["kind"] == "file":
+                changed = 0 if node["status"] == "unchanged" else 1
+                return {**node, "changed_count": changed, "total_count": 1}
+            kids = [_finalize(c) for _, c in sorted(node["children"].items())]
+            changed = sum(c["changed_count"] for c in kids)
+            total = sum(c["total_count"] for c in kids)
+            statuses = {c["status"] for c in kids}
+            if changed == 0:
+                status = "unchanged"
+            elif statuses == {"added"}:
+                status = "added"
+            elif statuses == {"removed"}:
+                status = "removed"
+            else:
+                status = "changed"
+            return {
+                "name": node["name"],
+                "path": node["path"],
+                "kind": "dir",
+                "status": status,
+                "changed_count": changed,
+                "total_count": total,
+                "children": kids,
+            }
+
+        return _finalize(root_node)
+
+    def merkle_diff_graph(
+        self,
+        principal_id: str = "local_owner",
+        root_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        clause, params = self._rbac_clause(principal_id)
+        sql = f"SELECT * FROM roots WHERE {clause}"
+        if root_id:
+            sql += " AND root_id = ?"
+            params.append(root_id)
+        sql += " ORDER BY created_at ASC"
+        roots_out: list[dict[str, Any]] = []
+        with self._connect() as conn:
+            for row in conn.execute(sql, params).fetchall():
+                d = dict(row)
+                try:
+                    raw_diff = json.loads(d.get("last_diff_json") or "{}")
+                except json.JSONDecodeError:
+                    raw_diff = {}
+                entries = list(raw_diff.get("entries") or [])
+                if not entries:
+                    doc_rows = conn.execute(
+                        "SELECT rel_path, merkle_hash FROM documents WHERE root_id = ? AND status = 'indexed' ORDER BY rel_path",
+                        (d["root_id"],),
+                    ).fetchall()
+                    entries = [
+                        {"rel_path": r["rel_path"], "status": "unchanged", "prev_hash": r["merkle_hash"], "curr_hash": r["merkle_hash"]}
+                        for r in doc_rows
+                    ]
+                counts = {"added": 0, "modified": 0, "removed": 0, "unchanged": 0}
+                for e in entries:
+                    st = str(e.get("status") or "unchanged")
+                    counts[st] = counts.get(st, 0) + 1
+                prev_hash = str(d.get("prev_merkle_root_hash") or "")
+                curr_hash = str(d.get("merkle_root_hash") or "")
+                roots_out.append({
+                    "root_id": d["root_id"],
+                    "path": d["path"],
+                    "principal_id": d["principal_id"],
+                    "status": d["status"],
+                    "prev_merkle_root_hash": prev_hash,
+                    "curr_merkle_root_hash": curr_hash,
+                    "root_changed": bool(curr_hash and prev_hash != curr_hash),
+                    "captured_at": raw_diff.get("captured_at") or d.get("last_crawl_at"),
+                    "counts": counts,
+                    "tree": self._build_merkle_diff_tree(entries),
+                })
+        return {"principal_id": _normalize_principal(principal_id), "roots": roots_out}
+
+    def cross_tenant_coverage(
+        self,
+        principal_id: str = "local_owner",
+        stale_after_days: float = 7.0,
+    ) -> dict[str, Any]:
+        if _normalize_principal(principal_id) != "local_owner":
+            raise PermissionError("Cross-tenant coverage heatmap is restricted to local_owner.")
+        stale_cutoff = time.time() - (max(0.0, float(stale_after_days)) * 86400.0)
+        tenants: list[dict[str, Any]] = []
+        with self._connect() as conn:
+            principals = conn.execute(
+                "SELECT principal_id, display_name, role FROM principals ORDER BY created_at ASC"
+            ).fetchall()
+            for p in principals:
+                pid = p["principal_id"]
+                docs = conn.execute(
+                    "SELECT doc_id, rel_path, sanitized, entities_masked FROM documents WHERE principal_id = ? AND status = 'indexed'",
+                    (pid,),
+                ).fetchall()
+                doc_ids = {r["doc_id"] for r in docs}
+                rel_paths = {r["rel_path"] for r in docs}
+                roots = conn.execute(
+                    "SELECT status, last_crawl_at FROM roots WHERE principal_id = ?", (pid,)
+                ).fetchall()
+                stale_roots = sum(
+                    1
+                    for r in roots
+                    if r["status"] != "synced" or not r["last_crawl_at"] or float(r["last_crawl_at"]) < stale_cutoff
+                )
+                episodes = conn.execute(
+                    "SELECT source_refs_json FROM episodes WHERE principal_id = ?", (pid,)
+                ).fetchall()
+                refs_total = 0
+                refs_verified = 0
+                for ep in episodes:
+                    try:
+                        refs = json.loads(ep["source_refs_json"] or "[]")
+                    except json.JSONDecodeError:
+                        refs = []
+                    for ref in refs:
+                        refs_total += 1
+                        if ref in doc_ids or ref in rel_paths:
+                            refs_verified += 1
+                verify_rate = round(refs_verified / refs_total, 4) if refs_total > 0 else (1.0 if docs else 0.0)
+                freshness = (len(roots) - stale_roots) / len(roots) if roots else 0.0
+                heat_score = int(round((0.5 * freshness + 0.5 * verify_rate) * 100)) if (docs or roots) else 0
+                heat_level = "empty" if not (docs or roots) else ("high" if heat_score >= 80 else ("medium" if heat_score >= 50 else "low"))
+                tenants.append({
+                    "principal_id": pid,
+                    "display_name": p["display_name"],
+                    "role": p["role"],
+                    "doc_count": len(docs),
+                    "root_count": len(roots),
+                    "stale_roots": stale_roots,
+                    "sanitized_docs": sum(1 for r in docs if int(r["sanitized"] or 0) == 1),
+                    "entities_masked": sum(int(r["entities_masked"] or 0) for r in docs),
+                    "citation_refs_total": refs_total,
+                    "citation_refs_verified": refs_verified,
+                    "citation_verified_rate": verify_rate,
+                    "heat_score": heat_score,
+                    "heat_level": heat_level,
+                })
+        return {
+            "tenants": tenants,
+            "summary": {
+                "tenant_count": len(tenants),
+                "total_docs": sum(t["doc_count"] for t in tenants),
+                "total_stale_roots": sum(t["stale_roots"] for t in tenants),
+            },
         }

@@ -673,6 +673,20 @@ class DashboardController:
                 return 404, {"ok": False, "error": "Document not found or access denied for current principal."}
             return 200, {"ok": True, "document": doc}
 
+        if method == "GET" and path == "/api/files/merkle-diff":
+            graph = self.store.merkle_diff_graph(
+                principal_id=qget("principal_id", "local_owner"),
+                root_id=qget("root_id") or None,
+            )
+            return 200, {"ok": True, **graph}
+
+        if method == "GET" and path == "/api/analytics/tenant-heatmap":
+            pid = _normalize_principal(qget("principal_id", "local_owner"))
+            if pid != "local_owner":
+                return 403, {"ok": False, "error": "Cross-tenant coverage heatmap is restricted to local_owner."}
+            heatmap = self.store.cross_tenant_coverage(principal_id=pid)
+            return 200, {"ok": True, **heatmap}
+
         if method == "POST" and path == "/api/files/upload":
             sanitize = bool(payload.get("sanitize", True))
             raw_privacy_profile = str(payload.get("privacy_profile") or "medium").lower()

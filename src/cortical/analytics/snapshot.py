@@ -583,6 +583,67 @@ def build_dashboard_snapshot(
         },
         "roi": roi_data,
         "bench": bench,
+        "agent_monitor": _collect_agent_monitor_snapshot(root, public_only=public_docs, roi_report=rep if not public_docs else None, config=cfg),
         "adrs": scan_repo_adrs(root),
         "skills": _collect_skills(root, public_only=public_docs),
+        "brain": _collect_second_brain_concepts(root, public_only=public_docs),
     }
+
+
+def _collect_agent_monitor_snapshot(
+    root: Path,
+    public_only: bool = False,
+    roi_report: Optional[dict[str, Any]] = None,
+    config: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """Collects secret-free agent monitor telemetry, active loop stepper state and context meters."""
+    from .roi import build_agent_monitor_snapshot
+
+    jobs_p = root / ".cortical_data" / "agent_jobs.json"
+    h_file = Path.home() / "Documents" / "Cortical" / "brain" / "handoff.json"
+    if not h_file.is_file():
+        h_file = root / ".cortical_data" / "handoff.json"
+    return build_agent_monitor_snapshot(
+        jobs_path=jobs_p if not public_only else None,
+        handoff_path=h_file if not public_only else None,
+        roi_report=roi_report,
+        config=config,
+    )
+
+
+def _collect_second_brain_concepts(root: Path, public_only: bool = False) -> dict[str, Any]:
+    """Collect sanitized Second Brain concepts (zero raw secrets) for Memory & Skills UI."""
+    workspace_dir = str(Path.home() / "Documents" / "Cortical")
+    if public_only:
+        return {"workspace_dir": "~/Documents/Cortical", "concepts": []}
+    candidates = [
+        Path.home() / "Documents" / "Cortical" / "brain" / "brain.json",
+        root / ".cortical_data" / "brain.json",
+    ]
+    concepts: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        items = raw.get("concepts") if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+        for c in items or []:
+            if not isinstance(c, dict):
+                continue
+            cid = str(c.get("id") or c.get("name") or c.get("title") or "").strip()
+            if not cid or cid in seen or c.get("local_only") or c.get("profile") == "max_security":
+                continue
+            seen.add(cid)
+            concepts.append({
+                "id": cid,
+                "title": str(c.get("title") or c.get("name") or cid),
+                "summary": str(c.get("summary") or c.get("light") or "")[:240],
+                "next_step": str(c.get("next_step") or ""),
+                "sources": list(c.get("sources") or c.get("aliases") or [])[:5],
+            })
+            if len(concepts) >= 30:
+                break
+    return {"workspace_dir": workspace_dir, "concepts": concepts}
