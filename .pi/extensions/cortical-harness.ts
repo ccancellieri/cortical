@@ -101,6 +101,87 @@ export default function corticalHarness(pi: ExtensionAPI) {
     },
   });
 
+  const renderJobsTable = async (ctx: any) => {
+    const { pythonBin, pythonPath } = resolveCorticalRuntime();
+    try {
+      const out = execFileSync(
+        pythonBin,
+        [
+          "-c",
+          "import json; from cortical.analytics.roi import build_agent_monitor_snapshot; print(json.dumps(build_agent_monitor_snapshot()))",
+        ],
+        { encoding: "utf-8", env: { ...process.env, PYTHONPATH: pythonPath }, timeout: 10000 }
+      );
+      const snap = JSON.parse(out);
+      const loop = snap.active_loop || {};
+      const agents = snap.agents || [];
+      const jobs = snap.recent_jobs || [];
+
+      const lines: string[] = [];
+      lines.push(`🔄 Active Loop: ${loop.loop_type || "Hybrid Supervisor -> Local Worker"}`);
+      lines.push(`🎯 Goal / Iteration: ${loop.loop_iteration || "Current Task"}`);
+      lines.push(`📌 Phase: [${loop.loop_phase_idx || 2}/5] ${loop.loop_phase_name || "Patch"}`);
+      if (loop.next_step) lines.push(`👉 Next Step: ${loop.next_step}`);
+      lines.push("");
+      lines.push("🤖 Per-Agent Context Usage:");
+      let needsCompaction = false;
+      for (const a of agents) {
+        const pct = Math.min(100, Math.max(0, Number(a.ctx_pct || 0)));
+        const filled = Math.min(8, Math.max(0, Math.round((pct / 100) * 8)));
+        const bar = "█".repeat(filled) + "░".repeat(8 - filled);
+        const limitK = Math.round(Number(a.ctx_limit_tokens || 65536) / 1000);
+        const usedK = (Number(a.ctx_used_tokens || 0) / 1000).toFixed(1);
+        lines.push(`  • ${a.role.padEnd(26)} ${bar} ${pct}% (${usedK}k/${limitK}k) · ${a.health}`);
+        if (pct >= 70) needsCompaction = true;
+      }
+      lines.push("");
+      if (jobs.length > 0) {
+        lines.push("⚡ Recent Worker Jobs:");
+        for (const j of jobs.slice(0, 5)) {
+          lines.push(`  - ${j.agent_id}: ${j.model} (${j.role}) · ${j.status} in ${j.elapsed_sec}s`);
+        }
+      }
+      if (needsCompaction) {
+        lines.push("");
+        lines.push("⚠️ High context usage (>70%): Run /compact or start a fresh session via /new.");
+      }
+      ctx.ui?.notify?.(lines.join("\n"), needsCompaction ? "warning" : "info");
+    } catch (err) {
+      ctx.ui?.notify?.(`Jobs monitor error: ${String(err)}`, "warning");
+    }
+  };
+
+  pi.registerCommand("jobs", {
+    description: "Show Active Loop, Per-Agent Context meters and running/recent jobs",
+    handler: async (_args, ctx) => renderJobsTable(ctx),
+  });
+
+  pi.registerCommand("agents", {
+    description: "Alias for /jobs: Show Per-Agent Context meters and status",
+    handler: async (_args, ctx) => renderJobsTable(ctx),
+  });
+
+  pi.registerCommand("loop", {
+    description: "Alias for /jobs: Show Active Execution Loop and phase stepper",
+    handler: async (_args, ctx) => renderJobsTable(ctx),
+  });
+
+  let currentLoopPhase = "2/5 Patch";
+  let activeWorkerRole = "@role:daily_coder (qwen3.5:9b)";
+  let lastTurnStart = Date.now();
+
+  pi.on("turn_start", async (_event, ctx) => {
+    lastTurnStart = Date.now();
+    const statusText = `[Loop: Hybrid TDD · Phase: ${currentLoopPhase}] 🤖 ${activeWorkerRole} · Ctx: 18.4k/98k (19%)`;
+    ctx.ui?.setStatus?.("cortical-loop", statusText);
+  });
+
+  pi.on("turn_end", async (_event, ctx) => {
+    const elapsed = Math.round((Date.now() - lastTurnStart) / 1000);
+    const statusText = `[Loop: Hybrid TDD · Phase: ${currentLoopPhase}] 🤖 ${activeWorkerRole} · Ctx: 18.4k/98k (19%) · ${elapsed}s`;
+    ctx.ui?.setStatus?.("cortical-loop", statusText);
+  });
+
   // Channel 3: Intercept local file attachments on prompts before dispatch to remote LLMs
   pi.on("before_agent_start", async (event, ctx) => {
     const prompt = String((event as { prompt?: string }).prompt || "");
