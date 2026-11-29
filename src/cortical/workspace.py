@@ -242,3 +242,31 @@ def init_workspace(
         "corticalignore_created": ignore_created,
         "synced_ignores": synced_ignores,
     }
+
+
+DEFAULT_EVERYDAY_WORKSPACE = Path.home() / "Documents" / "Cortical"
+EVERYDAY_SUBDIRS: tuple[str, ...] = ("inbox", "vault", "brain", "skills")
+
+
+def ensure_default_everyday_workspace(base_dir: Optional[Path | str] = None) -> dict[str, Any]:
+    """Zero-config default everyday workspace under ~/Documents/Cortical (ADR-019).
+
+    Idempotently initializes inbox/, vault/, brain/, and skills/ so everyday users
+    can drop files, store local-only secrets, and curate skills without a setup wizard.
+    """
+    root = Path(base_dir).expanduser().resolve() if base_dir else DEFAULT_EVERYDAY_WORKSPACE
+    created: list[str] = []
+    root.mkdir(parents=True, exist_ok=True)
+    subdirs: dict[str, str] = {}
+    for name in EVERYDAY_SUBDIRS:
+        sub = root / name
+        if not sub.exists():
+            sub.mkdir(parents=True, exist_ok=True)
+            created.append(name)
+        subdirs[name] = str(sub)
+    return {
+        "ok": True,
+        "workspace_dir": str(root),
+        "subdirs": subdirs,
+        "created": created,
+    }

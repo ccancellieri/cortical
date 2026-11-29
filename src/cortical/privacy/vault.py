@@ -62,6 +62,26 @@ VERIFIED_PRESEND_HARNESSES: frozenset[str] = frozenset({
 _PROC_LOCK = threading.Lock()
 
 
+SECRET_FILENAME_HINTS: tuple[str, ...] = (
+    ".env", ".pem", ".key", ".p12", ".pfx", ".kdbx", ".asc",
+    "password", "passwd", "secret", "credential", "keychain", "1password", "bitwarden", "id_rsa", "id_ed25519",
+)
+_SECRET_PAYLOAD_RE = re.compile(
+    r"(?:-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|"
+    r"\b(?:password|passwd|api[_-]?key|secret[_-]?key|access[_-]?token|private[_-]?key)\s*[:=]\s*['\"]?\S{6,}|"
+    r"\b(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}))",
+    re.IGNORECASE,
+)
+
+
+def is_secret_or_password_payload(source_name: str, raw_text: str = "") -> bool:
+    """Deterministic local-only detector for passwords, credentials, and secrets (ADR-019)."""
+    lname = str(source_name or "").strip().lower()
+    if any(hint in lname for hint in SECRET_FILENAME_HINTS):
+        return True
+    return bool(_SECRET_PAYLOAD_RE.search(str(raw_text or "")))
+
+
 class PrivacyVault:
     """Stores locally ingested, sanitized, compressed items and exposes them across Channels 1-3."""
 
@@ -439,10 +459,26 @@ class PrivacyVault:
         task_tags: Optional[list[str]] = None,
     ) -> dict[str, Any]:
         """Sanitizes, compresses, and stores content locally under `cortical://private/<alias>`."""
+        is_path = isinstance(path_or_text, Path) or (
+            isinstance(path_or_text, str) and "\n" not in path_or_text and len(path_or_text) < 260 and Path(path_or_text).exists()
+        )
+        src_name = Path(path_or_text).name if is_path else "inline_note"
+        raw_probe = ""
+        if not is_path and isinstance(path_or_text, str):
+            raw_probe = path_or_text
+        elif is_path:
+            try:
+                raw_probe = Path(path_or_text).read_text(encoding="utf-8", errors="ignore")[:8192]
+            except OSError:
+                raw_probe = ""
+        is_secret = is_secret_or_password_payload(src_name, raw_probe)
+        eff_profile = "max_security" if is_secret else profile
+        eff_policy = "fail_closed" if is_secret else policy
+
         res = classify_and_sanitize(
             path_or_text,
-            policy=policy,
-            profile=profile,
+            policy=eff_policy,
+            profile=eff_profile,
             custom_terms=custom_terms,
             use_local_ner=use_local_ner,
             llm_fn=llm_fn,
@@ -451,16 +487,23 @@ class PrivacyVault:
             vision_model=vision_model,
             keep_terms=keep_terms,
         )
+        if is_secret:
+            res["profile"] = "max_security"
+            res["resolved_policy"] = "fail_closed"
+            res["local_only"] = True
+            res["secret_class"] = "secret"
         # Auto-detect document tags when no explicit non-empty task_tags provided
         explicit_tags = self._normalize_tags(task_tags)
-        auto_tags = self._normalize_tags(get_default_tags_for_path(path_or_text, content_hint=res["sanitized_text"]))
+        auto_tags = self._normalize_tags(get_default_tags_for_path(path_or_text, content_hint="" if is_secret else res["sanitized_text"]))
+        if is_secret and "secret" not in auto_tags:
+            auto_tags = ["secret", *auto_tags]
         norm_tags = explicit_tags or auto_tags
 
-        comp = compress_structured(res["sanitized_text"])
-        is_path = isinstance(path_or_text, Path) or (
-            isinstance(path_or_text, str) and "\n" not in path_or_text and len(path_or_text) < 260 and Path(path_or_text).exists()
+        comp = (
+            {"format_used": "locked_local", "compressed": "[LOCAL_ONLY_SECRET_LOCKED]", "compressed_tokens_est": 0, "saving_pct": 0.0}
+            if is_secret
+            else compress_structured(res["sanitized_text"])
         )
-        src_name = Path(path_or_text).name if is_path else "inline_note"
         eff_alias = self._normalize_alias(alias or Path(src_name).stem)
         digest = hashlib.sha256(comp["compressed"].encode("utf-8")).hexdigest()[:16]
         now = time.time()
@@ -504,7 +547,7 @@ class PrivacyVault:
             "auto_detected_tags": auto_tags,
         })
         brain_cfg = (config or {}).get("brain") or {}
-        if brain_cfg.get("auto_distill", True):
+        if brain_cfg.get("auto_distill", True) and not is_secret:
             self.brain.distill_and_factorize(
                 eff_alias,
                 res["sanitized_text"],
