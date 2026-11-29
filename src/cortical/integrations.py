@@ -256,7 +256,7 @@ def ping_mcp_stdio(
     code_root = Path(__file__).resolve().parents[2]
     py = python_exe or resolve_python_executable(code_root)
     src = (src_dir or (code_root / "src")).resolve()
-    env = {**os.environ, "PYTHONPATH": str(src)}
+    env = {**os.environ, "PYTHONPATH": str(src), "CORTICAL_MCP_NO_ROUTER_AUTOSTART": "1"}
     if db_path is not None:
         env["CORTICAL_VAULT_DB"] = str(Path(db_path).resolve())
 

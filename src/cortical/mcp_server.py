@@ -555,6 +555,25 @@ class CorticalMCPServer:
                 }
             elapsed = round(_t.perf_counter() - t0, 2)
             export_roi_json(self.vault.db_path.parent, config=cfg)
+            try:
+                from .analytics.roi import record_agent_job
+                in_tok_est = max(1, (len(prompt) + 60) // 4)
+                out_tok_est = max(1, len(out) // 4)
+                record_agent_job(
+                    agent_id=f"role:{str(args.get('role') or 'daily_coder')}",
+                    role=str(args.get("role") or "daily_coder"),
+                    provider="local",
+                    model=used_model,
+                    ctx_used_tokens=in_tok_est + out_tok_est,
+                    ctx_limit_tokens=int(cfg.get("dynamic_num_ctx") or 98304),
+                    cache_tokens=max(0, raw_file_chars // 4),
+                    status="completed",
+                    goal=prompt[:120],
+                    elapsed_sec=elapsed,
+                    path=self.vault.db_path.parent / "agent_jobs.json",
+                )
+            except Exception:  # noqa: BLE001
+                pass
             return {
                 "completed_locally": True,
                 "zero_llm_stdlib_active": True,
@@ -840,10 +859,17 @@ def main(argv: list[str] | None = None) -> int:
     from .composers.router import ensure_router_available
 
     router_config = load_cortical_config()
-    if bool((router_config.get("router") or {}).get("enabled", False)):
-        router_result = ensure_router_available(router_config)
-        if not router_result.get("ok"):
-            print(f"[cortical] Router unavailable: {router_result.get('error', 'unknown error')}", file=sys.stderr)
+    if (
+        bool((router_config.get("router") or {}).get("enabled", False))
+        and not os.environ.get("CORTICAL_MCP_NO_ROUTER_AUTOSTART")
+    ):
+        def _warm_router() -> None:
+            router_result = ensure_router_available(router_config)
+            if not router_result.get("ok"):
+                print(f"[cortical] Router unavailable: {router_result.get('error', 'unknown error')}", file=sys.stderr)
+
+        # Warm the local router asynchronously so stdio MCP `initialize` never blocks past host timeouts.
+        threading.Thread(target=_warm_router, daemon=True).start()
     server = CorticalMCPServer(vault_db=args.vault_db)
     if args.transport == "streamable-http":
         serve_streamable_http(server, host=args.host, port=args.port)

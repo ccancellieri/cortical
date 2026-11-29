@@ -100,9 +100,32 @@ class TestKnowledgeAndDashboardControlPlane(unittest.TestCase):
             crawl_out = json.loads(crawl_r["result"]["content"][0]["text"])
             self.assertEqual(crawl_out["added"], 1)
 
-            search_r = srv.handle_request({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "wiki_search", "arguments": {"query": "FTS5"}}})
+            nav_r = srv.handle_request({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "wiki_navigate", "arguments": {"status_filter": "all"}}})
+            self.assertFalse(nav_r["result"]["isError"])
+            self.assertGreaterEqual(len(nav_r["result"]["structuredContent"]["files"]), 1)
+
+            search_r = srv.handle_request({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "wiki_search", "arguments": {"query": "FTS5"}}})
             search_out = json.loads(search_r["result"]["content"][0]["text"])
             self.assertEqual(len(search_out["results"]), 1)
+
+            ep_r = srv.handle_request({
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {"name": "wiki_record_episode", "arguments": {"title": "FTS5 verified", "summary": "Confirmed FTS5 indexing works."}},
+            })
+            self.assertFalse(ep_r["result"]["isError"])
+            self.assertIn("episode_id", ep_r["result"]["structuredContent"])
+
+            cit_r = srv.handle_request({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": {"name": "wiki_verify_citation", "arguments": {"claim": "Cortical MCP supports FTS5 search", "threshold": 0.3}},
+            })
+            self.assertFalse(cit_r["result"]["isError"])
+            self.assertEqual(cit_r["result"]["structuredContent"]["status"], "verified")
+            self.assertGreaterEqual(cit_r["result"]["structuredContent"]["confidence"], 0.3)
 
     def test_03_dashboard_controller_settings_guardrail_probes_and_http(self) -> None:
         def _fake_http(url: str, payload, timeout: float):

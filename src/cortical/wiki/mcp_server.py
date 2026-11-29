@@ -149,7 +149,7 @@ WIKI_TOOLS_SCHEMA: list[dict[str, Any]] = [
         },
         "outputSchema": {
             "type": "object",
-            "properties": {"verified": {"type": "boolean"}, "score": {"type": "number"}},
+            "properties": {"status": {"type": "string"}, "confidence": {"type": "number"}},
             "additionalProperties": True,
         },
     },

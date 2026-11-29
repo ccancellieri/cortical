@@ -921,6 +921,60 @@ class TestFileBackedZeroServerVault(unittest.TestCase):
                 httpd.shutdown()
                 httpd.server_close()
 
+    def test_22_all_mcp_tools_called_and_annotations_verified(self) -> None:
+        from cortical.mcp_server import TOOLS_SCHEMA
+        from cortical.wiki.mcp_server import WIKI_TOOLS_SCHEMA
+
+        expected_hints = {
+            "cortical_vault_read": (True, False, True, False),
+            "cortical_ingest_private": (False, False, True, False),
+            "cortical_compress": (True, False, True, False),
+            "cortical_doctor_status": (True, False, True, False),
+            "cortical_local_offload": (True, False, False, False),
+            "cortical_roi_report": (True, False, True, False),
+            "cortical_handoff": (False, False, True, False),
+            "cortical_next_prompt": (False, False, False, False),
+            "wiki_search": (True, False, True, False),
+            "wiki_navigate": (True, False, True, False),
+            "wiki_crawl_delta": (False, False, True, False),
+            "wiki_record_episode": (False, False, False, False),
+            "wiki_verify_citation": (True, False, True, False),
+        }
+        schemas_by_name = {s["name"]: s for s in (*TOOLS_SCHEMA, *WIKI_TOOLS_SCHEMA)}
+        self.assertEqual(set(schemas_by_name), set(expected_hints))
+        for name, (ro, dest, idem, ow) in expected_hints.items():
+            ann = schemas_by_name[name].get("annotations") or {}
+            self.assertIs(ann.get("readOnlyHint"), ro, name)
+            self.assertIs(ann.get("destructiveHint"), dest, name)
+            self.assertIs(ann.get("idempotentHint"), idem, name)
+            self.assertIs(ann.get("openWorldHint"), ow, name)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            srv = CorticalMCPServer(vault_db=tpath / "vault.db")
+
+            with patch("cortical.mcp_server.invoke_configured_runner", return_value="local-ok"):
+                calls = [
+                    ("cortical_ingest_private", {"path_or_text": "Contact alice@example.org", "alias": "doc_a", "profile": "medium"}),
+                    ("cortical_vault_read", {"alias": "doc_a", "tier": "light"}),
+                    ("cortical_compress", {"text": json.dumps([{"k": 1}, {"k": 2}, {"k": 3}, {"k": 4}])}),
+                    ("cortical_doctor_status", {}),
+                    ("cortical_local_offload", {"prompt": "Summarize status", "role": "summarizer"}),
+                    ("cortical_roi_report", {"include_local_summary": False}),
+                    ("cortical_handoff", {"action": "save", "goal": "Verify MCP tools", "summary": "All tools checked", "next_step": "Finish"}),
+                    ("cortical_next_prompt", {"seed": "Check status", "mode": "auto", "repo_root": str(tpath)}),
+                ]
+                for idx, (tool_name, args) in enumerate(calls, start=1):
+                    resp = srv.handle_request({"jsonrpc": "2.0", "id": idx, "method": "tools/call", "params": {"name": tool_name, "arguments": args}})
+                    self.assertFalse(resp["result"]["isError"], tool_name)
+                    self.assertIsInstance(resp["result"]["structuredContent"], dict, tool_name)
+                    if tool_name == "cortical_doctor_status":
+                        self.assertIn("hardware", resp["result"]["structuredContent"])
+                        self.assertIn("routing", resp["result"]["structuredContent"])
+                    if tool_name == "cortical_roi_report":
+                        self.assertIn("markdown", resp["result"]["structuredContent"])
+                        self.assertIn("cloud_remaining_tokens", resp["result"]["structuredContent"])
+
 
 if __name__ == "__main__":
     unittest.main()
