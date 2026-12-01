@@ -4,6 +4,7 @@ This directory is Cortical's in-repo Architecture Decision Record (ADR) index, s
 
 | ID | Title | Scope | Status | GitHub Issue |
 | --- | --- | --- | --- | --- |
+| [ADR-A](./ADR-A-hardware-agnostic-preflight.md) | Hardware-Agnostic Preflight, Dimensionamento Architecture-Aware e Provisioning Automatico | Hardware-Agnostic Preflight | Accepted | #52 |
 | [ADR-001](./ADR-001-zero-server-dashboard-hydration.md) | Zero-Server Dashboard State Hydration & Client-Machine Bridge | Canonical Default | Accepted | #20 |
 | [ADR-002](./ADR-002-progressive-disclosure-config-diff-rollback.md) | Progressive Disclosure & Safe Config Diff/Rollback UX | Canonical Default | Accepted | #21 |
 | [ADR-003](./ADR-003-client-side-service-probing-harness-lifecycle.md) | Client-Side Service Probing & 8-Harness Lifecycle Management | Canonical Default | Accepted | #22 |
