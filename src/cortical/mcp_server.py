@@ -614,13 +614,34 @@ class CorticalMCPServer:
                 "handoff_recommended": bool(state.get("handoff_recommended", False)),
             }
         if name == "cortical_handoff":
+            import re as _re
             import time as _t
 
             action = str(args.get("action") or "load").lower().strip()
-            h_path = self.vault.db_path.parent / "brain" / "handoff.json"
-            h_path.parent.mkdir(parents=True, exist_ok=True)
+            brain_dir = self.vault.db_path.parent / "brain"
+            tasks_dir = brain_dir / "tasks"
+            index_path = brain_dir / "handoff.json"
+            tasks_dir.mkdir(parents=True, exist_ok=True)
+
+            raw_tid = str(args.get("task_id") or "").strip()
+            safe_tid = _re.sub(r"[^a-zA-Z0-9_-]+", "-", raw_tid).strip("-") if raw_tid else ""
+
+            index_data: dict[str, Any] = {"active_task_id": None, "tasks": {}}
+            if index_path.is_file():
+                try:
+                    loaded_idx = json.loads(index_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded_idx, dict) and "tasks" in loaded_idx:
+                        index_data = loaded_idx
+                except Exception:
+                    pass
+
             if action == "save":
+                if not safe_tid:
+                    goal_slug = _re.sub(r"[^a-zA-Z0-9_-]+", "-", str(args.get("goal") or "").lower()).strip("-")[:40]
+                    safe_tid = goal_slug or "default"
+                task_path = tasks_dir / f"{safe_tid}.json"
                 payload = {
+                    "task_id": safe_tid,
                     "goal": str(args.get("goal") or ""),
                     "summary": str(args.get("summary") or ""),
                     "modified_files": list(args.get("modified_files") or []),
@@ -628,25 +649,46 @@ class CorticalMCPServer:
                     "source_harness": str(args.get("source_harness") or "unknown"),
                     "updated_at": int(_t.time()),
                 }
-                h_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                task_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                index_data["active_task_id"] = safe_tid
+                index_data["tasks"][safe_tid] = {
+                    "goal": payload["goal"],
+                    "source_harness": payload["source_harness"],
+                    "updated_at": payload["updated_at"],
+                    "path": str(task_path),
+                }
+                index_path.write_text(json.dumps(index_data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
                 if payload["goal"] or payload["summary"]:
                     self.vault.brain.distill_and_factorize(
-                        alias="active_handoff",
-                        text=f"Goal: {payload['goal']}\nSummary: {payload['summary']}\nFiles: {', '.join(payload['modified_files'])}\nNext: {payload['next_step']}",
+                        alias=f"task_{safe_tid}",
+                        text=f"Task: {safe_tid}\nGoal: {payload['goal']}\nSummary: {payload['summary']}\nFiles: {', '.join(payload['modified_files'])}\nNext: {payload['next_step']}",
                         is_public=True,
                     )
-                return {"saved": True, "path": str(h_path), "handoff": payload}
-            if h_path.is_file():
-                from .memory import get_default_level, load_at_level
+                return {"saved": True, "task_id": safe_tid, "path": str(task_path), "index_path": str(index_path), "handoff": payload}
 
-                mem_level = str(args.get("memory_level") or "").strip() or get_default_level()
+            from .memory import get_default_level, load_at_level
+
+            mem_level = str(args.get("memory_level") or "").strip() or get_default_level()
+            target_tid = safe_tid or str(index_data.get("active_task_id") or "")
+            task_path = tasks_dir / f"{target_tid}.json" if target_tid else None
+            if task_path and task_path.is_file():
                 return {
                     "found": True,
-                    "handoff": json.loads(h_path.read_text(encoding="utf-8")),
+                    "task_id": target_tid,
+                    "handoff": json.loads(task_path.read_text(encoding="utf-8")),
+                    "task_index": index_data.get("tasks", {}),
                     "memory_level": mem_level,
                     "tiered_memory": load_at_level(level=mem_level),
                 }
-            return {"found": False, "handoff": None, "brain_snapshot": self.vault.brain.get_snapshot(include_local_only=False)}
+            if index_path.is_file():
+                return {
+                    "found": True,
+                    "handoff": json.loads(index_path.read_text(encoding="utf-8")),
+                    "task_index": index_data.get("tasks", {}),
+                    "memory_level": mem_level,
+                    "tiered_memory": load_at_level(level=mem_level),
+                }
+            return {"found": False, "handoff": None, "task_index": {}, "brain_snapshot": self.vault.brain.get_snapshot(include_local_only=False)}
         if name == "cortical_next_prompt":
             from .composers.prompt_studio import run_next_prompt_flow
 
