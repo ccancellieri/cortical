@@ -1,7 +1,7 @@
 import json
 from typing import Dict, Any, List, Optional
 from dataclasses import dataclass, asdict
-from .analytics.roi_tracker import calculate_ephemeral_roi
+from ..analytics.roi_tracker import calculate_ephemeral_roi
 
 @dataclass
 class EphemeralPacket:

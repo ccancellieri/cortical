@@ -1,312 +1,285 @@
-"""Hardware-aware Model Catalog, Dynamic Variable-Quantization Support, Downloader & Custom Builder."""
+"""Cross-platform workstation/laptop hardware probe & Tier 0..3 classifier (zero dependencies)."""
 
 from __future__ import annotations
 
-import copy
+import json
+import os
+import platform
+import re
 import shutil
 import subprocess
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
 from typing import Any, Optional
 
-from .context_window import compute_adaptive_timeout, compute_dynamic_num_ctx, compute_hardware_context_profile
 
-BUILTIN_MODEL_CATALOG: list[dict[str, Any]] = [
-    {
-        "model_id": "qwen2.5:1.5b",
-        "runner": "ollama",
-        "pull_ref": "ollama pull qwen2.5:1.5b",
-        "memory_gb": 1.0,
-        "native_ctx": 32768,
-        "quantization": "Q4_K_M",
-        "is_variable_quant": False,
-        "roles": ["router", "ner"],
-        "notes": "Fits completely in 4 GB VRAM; ultra-fast intent routing & JSON NER.",
-    },
-    {
-        "model_id": "qwen2.5:3b",
-        "runner": "ollama",
-        "pull_ref": "ollama pull qwen2.5:3b",
-        "memory_gb": 2.0,
-        "native_ctx": 32768,
-        "quantization": "Q4_K_M",
-        "is_variable_quant": False,
-        "roles": ["router", "ner", "fast_coder"],
-        "notes": "Fits comfortably in 4 GB VRAM for hybrid laptops; strong JSON extraction.",
-    },
-    {
-        "model_id": "qwen2.5vl:3b",
-        "runner": "ollama",
-        "pull_ref": "ollama pull qwen2.5vl:3b",
-        "memory_gb": 3.2,
-        "native_ctx": 32768,
-        "quantization": "Q4_K_M",
-        "is_variable_quant": False,
-        "roles": ["vision", "ocr"],
-        "notes": "Local vision/OCR for images and scanned PDFs; fits 4 GB VRAM.",
-    },
-    {
-        "model_id": "qwen2.5vl:7b",
-        "runner": "ollama",
-        "pull_ref": "ollama pull qwen2.5vl:7b",
-        "memory_gb": 6.0,
-        "native_ctx": 32768,
-        "quantization": "Q4_K_M",
-        "is_variable_quant": False,
-        "roles": ["vision", "ocr"],
-        "notes": "More accurate local vision/OCR for 16 GB machines.",
-    },
-    {
-        "model_id": "qwen3:8b",
-        "runner": "ollama",
-        "pull_ref": "ollama pull qwen3:8b",
-        "memory_gb": 5.2,
-        "native_ctx": 32768,
-        "quantization": "Q4_K_M",
-        "is_variable_quant": False,
-        "roles": ["daily_coder", "reviewer"],
-        "notes": "Fast tool-calling reviewer & hybrid offload coder on 16 GB laptops.",
-    },
-    {
-        "model_id": "qwen3.5:9b-q3_k_xl",
-        "runner": "ollama",
-        "pull_ref": "ollama pull hf.co/unsloth/Qwen3.5-9B-GGUF:UD-Q3_K_XL",
-        "memory_gb": 5.1,
-        "native_ctx": 131072,
-        "quantization": "Unsloth Dynamic UD-Q3_K_XL",
-        "is_variable_quant": True,
-        "roles": ["daily_coder", "long_context", "reviewer"],
-        "notes": "Variable-precision Unsloth dynamic quant (5.1 GB, up to 131K ctx).",
-    },
-    {
-        "model_id": "qwen3.8:27b-iq2_xxs",
-        "runner": "ollama",
-        "pull_ref": "ollama pull hf.co/unsloth/Qwen3.8-27B-GGUF:UD-IQ2_XXS",
-        "memory_gb": 7.2,
-        "native_ctx": 131072,
-        "kv_tokens_per_gb": 24576,
-        "quantization": "Unsloth Dynamic UD-IQ2_XXS",
-        "is_variable_quant": True,
-        "roles": ["deep_reasoner", "orchestrator"],
-        "notes": "Runs 27B deep reasoning cleanly on 16 GB unified RAM in 7.2 GB (up to 65K ctx in Metal).",
-    },
-    {
-        "model_id": "qwen3.8:27b-q4_xxs",
-        "runner": "ollama",
-        "pull_ref": "ollama pull qwen3.8:27b-q4_xxs",
-        "memory_gb": 8.1,
-        "native_ctx": 32768,
-        "quantization": "Unsloth Variable 4-bit XXS",
-        "is_variable_quant": True,
-        "roles": ["deep_reasoner", "orchestrator"],
-        "notes": "Variable 4-bit XXS (~8.1 GB): deep reasoning, architecture & orchestration on 16 GB unified RAM.",
-    },
-    {
-        "model_id": "qwen2.5-coder:32b",
-        "runner": "ollama",
-        "pull_ref": "ollama pull qwen2.5-coder:32b",
-        "memory_gb": 19.5,
-        "native_ctx": 32768,
-        "quantization": "Q4_K_M",
-        "is_variable_quant": False,
-        "roles": ["deep_reasoner", "daily_coder"],
-        "notes": "Workstation-class coder for 32+ GB RAM / 24+ GB VRAM machines.",
-    },
-]
+_TRACKED_BINARIES = (
+    "ollama",
+    "unsloth",
+    "llama-server",
+    "mlx_lm.server",
+    "lms",
+    "vllm",
+    "uv",
+    "serena",
+    "rtk",
+    "pinchtab",
+    "npx",
+    "claude",
+    "codex",
+    "opencode",
+    "openclaw",
+    "pi",
+    "dsh",
+)
 
 
-def list_all_models(custom_models: Optional[list[dict[str, Any]]] = None) -> list[dict[str, Any]]:
-    """Returns built-in catalog merged with user-configured custom models (custom entries override by model_id)."""
-    by_id: dict[str, dict[str, Any]] = {m["model_id"]: copy.deepcopy(m) for m in BUILTIN_MODEL_CATALOG}
-    for cm in (custom_models or []):
-        mid = str(cm.get("model_id") or "").strip()
-        if not mid:
-            continue
-        by_id[mid] = {
-            "model_id": mid,
-            "runner": str(cm.get("runner") or "ollama"),
-            "pull_ref": str(cm.get("pull_ref") or f"ollama pull {mid}"),
-            "memory_gb": float(cm.get("memory_gb") or 5.0),
-            "native_ctx": int(cm.get("native_ctx") or 32768),
-            "quantization": str(cm.get("quantization") or "custom"),
-            "is_variable_quant": bool(cm.get("is_variable_quant", False)),
-            "roles": list(cm.get("roles") or ["daily_coder"]),
-            "notes": str(cm.get("notes") or "User-configured custom model."),
-            "custom": True,
-        }
-    return list(by_id.values())
+def _run_text(cmd: list[str], timeout: float = 2.0) -> str:
+    """Executes a lightweight system query safely, returning empty string on failure."""
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        return (res.stdout or "").strip() if res.returncode == 0 else ""
+    except Exception:  # noqa: BLE001
+        return ""
 
 
-def evaluate_model_fit(model: dict[str, Any], hw: dict[str, Any]) -> dict[str, Any]:
-    """Assesses whether a model fits GPU VRAM, Unified RAM, or Hybrid offload cleanly."""
-    mem_req = float(model.get("memory_gb") or 5.0)
-    total_ram = float(hw.get("total_ram_gb") or 16.0)
+def _probe_memory_macos() -> dict[str, Any]:
+    total_gb = 16.0
+    free_gb = 6.0
+    raw_total = _run_text(["sysctl", "-n", "hw.memsize"])
+    if raw_total.isdigit():
+        total_gb = round(int(raw_total) / (1024 ** 3), 2)
+    vm_out = _run_text(["vm_stat"])
+    if vm_out:
+        m_ps = re.search(r"page size of (\d+) bytes", vm_out)
+        page_bytes = int(m_ps.group(1)) if m_ps else 16384
+        free_pages = 0
+        for key in ("Pages free", "Pages inactive", "Pages speculative", "Pages purgeable"):
+            m = re.search(rf"{re.escape(key)}:\s+(\d+)", vm_out)
+            if m:
+                free_pages += int(m.group(1))
+        if free_pages > 0:
+            free_gb = round((free_pages * page_bytes) / (1024 ** 3), 2)
+    cpu_brand = _run_text(["sysctl", "-n", "machdep.cpu.brand_string"]) or platform.processor() or "Apple Silicon"
+    unified = "apple" in cpu_brand.lower() or platform.machine().lower() in {"arm64", "aarch64"}
+    raw_press = _run_text(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"])
+    pressure = int(raw_press) if raw_press.isdigit() else 1
+    return {
+        "total_ram_gb": total_gb,
+        "free_ram_gb": min(total_gb, free_gb),
+        "unified_memory": unified,
+        "gpu_name": cpu_brand if unified else "macOS GPU",
+        "vram_gb": round(total_gb * 0.70, 2) if unified else 0.0,
+        "memory_pressure_level": pressure,
+    }
+
+
+def _probe_memory_linux() -> dict[str, Any]:
+    total_gb = 16.0
+    free_gb = 6.0
+    meminfo = Path("/proc/meminfo")
+    if meminfo.is_file():
+        txt = meminfo.read_text(encoding="utf-8", errors="replace")
+        mt = re.search(r"MemTotal:\s+(\d+)\s+kB", txt)
+        ma = re.search(r"MemAvailable:\s+(\d+)\s+kB", txt)
+        if mt:
+            total_gb = round((int(mt.group(1)) * 1024) / (1024 ** 3), 2)
+        if ma:
+            free_gb = round((int(ma.group(1)) * 1024) / (1024 ** 3), 2)
+    return {
+        "total_ram_gb": total_gb,
+        "free_ram_gb": min(total_gb, free_gb),
+        "unified_memory": False,
+        "gpu_name": "CPU Only",
+        "vram_gb": 0.0,
+    }
+
+
+def _probe_memory_windows() -> dict[str, Any]:
+    total_gb = 16.0
+    free_gb = 6.0
+    try:
+        import ctypes
+
+        class MEMORYSTATUSEX(ctypes.Structure):  # type: ignore[misc]
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        stat = MEMORYSTATUSEX()
+        stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+        if hasattr(ctypes, "windll") and ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+            total_gb = round(stat.ullTotalPhys / (1024 ** 3), 2)
+            free_gb = round(stat.ullAvailPhys / (1024 ** 3), 2)
+    except Exception:  # noqa: BLE001
+        pass
+    return {
+        "total_ram_gb": total_gb,
+        "free_ram_gb": min(total_gb, free_gb),
+        "unified_memory": False,
+        "gpu_name": "CPU Only",
+        "vram_gb": 0.0,
+    }
+
+
+def _probe_discrete_gpu() -> tuple[str, float]:
+    if shutil.which("nvidia-smi"):
+        out = _run_text(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"])
+        if out:
+            names: list[str] = []
+            tot_mb = 0.0
+            for line in out.splitlines():
+                parts = [p.strip() for p in line.split(",")]
+                if len(parts) >= 2:
+                    names.append(parts[0])
+                    try:
+                        tot_mb += float(parts[1])
+                    except ValueError:
+                        pass
+            if tot_mb > 0:
+                return (" + ".join(names), round(tot_mb / 1024.0, 2))
+    return ("", 0.0)
+
+
+def _probe_ollama_capabilities(model_name: str, base_url: str = "http://127.0.0.1:11434", timeout: float = 0.6) -> list[str]:
+    """Queries Ollama `/api/show` for real model capabilities (verifying multimodal projector when `model_info` is present)."""
+    url = f"{base_url.rstrip('/')}/api/show"
+    try:
+        body = json.dumps({"model": model_name}).encode("utf-8")
+        req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        caps = [str(c).strip().lower() for c in (data.get("capabilities") or []) if str(c).strip()]
+        if "vision" in caps and ("model_info" in data or "projector_info" in data):
+            mi = data.get("model_info") or {}
+            has_proj = bool(data.get("projector_info")) or any(
+                any(w in k.lower() for w in ("vision", "clip", "mmproj")) for k in mi
+            )
+            if not has_proj:
+                caps = [c for c in caps if c != "vision"]
+        return caps or ["completion"]
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        return ["completion"]
+
+
+def _probe_ollama_tags(base_url: str = "http://127.0.0.1:11434", timeout: float = 0.8) -> tuple[bool, list[dict[str, Any]]]:
+    url = f"{base_url.rstrip('/')}/api/tags"
+    try:
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        out: list[dict[str, Any]] = []
+        for m in (data.get("models") or []):
+            name = str(m.get("name") or m.get("model") or "").strip()
+            if name:
+                out.append({
+                    "name": name,
+                    "size_gb": round(int(m.get("size") or 0) / (1024 ** 3), 2),
+                    "capabilities": _probe_ollama_capabilities(name, base_url=base_url),
+                })
+        return (True, out)
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        return (False, [])
+
+
+def classify_hardware_tier(hw: dict[str, Any]) -> dict[str, Any]:
+    """Classifies machine hardware into Tier 0..3 (explicitly modeling Tier 1A 4-6GB VRAM hybrid laptops and Tier 1B 16GB unified 27B XXS)."""
+    ram = float(hw.get("total_ram_gb") or 0.0)
     vram = float(hw.get("vram_gb") or 0.0)
     unified = bool(hw.get("unified_memory"))
-    native_ctx = int(model.get("native_ctx") or 32768)
+    disk = float(hw.get("disk_free_gb") or 0.0)
 
-    if unified:
-        headroom = total_ram - mem_req
-        if headroom >= 5.0:
-            fit = "optimal_unified"
-            reason = f"Fits unified memory ({mem_req:.1f} GB / {total_ram:.0f} GB, ~{headroom:.1f} GB OS/KV margin)"
-        elif headroom >= 3.0:
-            fit = "tight_unified"
-            reason = f"Runs swap-free with bounded num_ctx ({mem_req:.1f} GB / {total_ram:.0f} GB)"
-        else:
-            fit = "too_large"
-            reason = f"Exceeds safe unified memory budget ({mem_req:.1f} GB vs {total_ram:.0f} GB)"
+    if ram < 12.0 and vram < 4.0:
+        tier = "tier_0_lean"
+        label = "Tier 0 · Lean (<12 GB RAM, no 4GB+ GPU)"
+        local_llm_viable = False
+        notes = "Run Serena + RTK + Browser Snapshot + TOON + Deterministic Privacy; skip heavy local LLMs."
+    elif (not unified and ram >= 12.0 and ram < 28.0 and 3.5 <= vram < 8.0) or (not unified and 12.0 <= ram < 28.0 and vram < 3.5):
+        tier = "tier_1a_hybrid_laptop"
+        label = "Tier 1A · Hybrid Laptop (16 GB RAM + 4–6 GB VRAM)"
+        local_llm_viable = True
+        notes = "Keep 1.5B–3B resident in 4–6 GB VRAM for NER/routing; run quantized 7B–8B in hybrid VRAM+RAM offload (8K–16K ctx)."
+    elif (unified and 14.0 <= ram < 28.0) or (not unified and 8.0 <= vram < 20.0):
+        tier = "tier_1b_unified_16_24"
+        label = "Tier 1B · Unified 16–24 GB / 8–12 GB VRAM"
+        local_llm_viable = True
+        notes = "Runs 9B (UD-Q3_K_XL ~5.1 GB) up to 131K ctx AND 27B dynamic variable quant (4-bit XXS ~8.1 GB / UD-IQ2_XXS ~7.2 GB) for deep reasoning & orchestration."
+    elif ram >= 60.0 or vram >= 44.0:
+        tier = "tier_3_studio"
+        label = "Tier 3 · High-Memory Workstation / Multi-GPU (64 GB+)"
+        local_llm_viable = True
+        notes = "Full parallel local loops, 32B–70B models, vision & local browser workers."
     else:
-        if vram >= mem_req + 1.0:
-            fit = "optimal_vram"
-            reason = f"Fits 100% in GPU VRAM ({mem_req:.1f} GB <= {vram:.1f} GB VRAM)"
-        elif total_ram >= mem_req + 6.0 and vram >= 3.5:
-            fit = "hybrid_ram_vram"
-            reason = f"Runs in hybrid VRAM+RAM offload ({vram:.1f} GB VRAM + {total_ram:.0f} GB RAM)"
-        elif total_ram >= mem_req + 6.0:
-            fit = "cpu_ram_only"
-            reason = f"CPU RAM offload only ({mem_req:.1f} GB in {total_ram:.0f} GB RAM; slower)"
-        else:
-            fit = "too_large"
-            reason = f"Exceeds safe RAM+VRAM budget ({mem_req:.1f} GB)"
+        tier = "tier_2_workstation"
+        label = "Tier 2 · Workstation (32+ GB RAM / 20+ GB VRAM)"
+        local_llm_viable = True
+        notes = "Full agentic 27B–32B+ models + local browser worker + optional HTTP router."
 
-    rec_ctx = compute_dynamic_num_ctx(
-        base_ctx=native_ctx,
-        model_id=str(model.get("model_id") or ""),
-        ram_available_gb=float(hw.get("free_ram_gb") or max(4.0, total_ram * 0.5)),
-        vram_gb=vram,
-        unified_memory=unified,
-        model_ram_gb=mem_req,
-        total_ram_gb=total_ram,
-        memory_pressure_level=int(hw.get("memory_pressure_level") or 1),
-        kv_tokens_per_gb=model.get("kv_tokens_per_gb"),
-    )
-    timeout_sec = compute_adaptive_timeout(str(model.get("model_id") or ""), num_ctx=rec_ctx, is_remote=False)
+    disk_ok = disk >= 12.0 or not local_llm_viable
     return {
-        "model_id": model["model_id"],
-        "fit": fit,
-        "viable": fit != "too_large",
-        "recommended_num_ctx": rec_ctx,
-        "adaptive_timeout_sec": timeout_sec,
-        "reason": reason,
+        "tier": tier,
+        "label": label,
+        "local_llm_viable": local_llm_viable,
+        "minimum_storage_ok": disk_ok,
+        "recommendation": notes,
     }
 
 
-def recommend_models_for_hardware(
-    hw: dict[str, Any],
-    custom_models: Optional[list[dict[str, Any]]] = None,
-    installed_models: Optional[list[str]] = None,
+def probe_hardware(
+    os_name: Optional[str] = None,
+    runners_probe: bool = True,
+    home_dir: Optional[Path] = None,
 ) -> dict[str, Any]:
-    """Decides optimal local models to keep or download per role based on real hardware tier."""
-    tier_info = hw.get("classification") or {}
-    if not tier_info.get("local_llm_viable", True):
-        return {
-            "tier": tier_info.get("tier", "tier_0_lean"),
-            "local_llm_viable": False,
-            "recommended_by_role": {},
-            "candidates": [],
-            "to_download": [],
-            "note": tier_info.get("recommendation", "Skip local model downloads on Lean hardware."),
-        }
+    """Probes RAM, VRAM/GPU, free disk, installed binaries, and Ollama models across macOS, Linux, and Windows."""
+    target_os = (os_name or sys.platform).lower()
+    if target_os.startswith("darwin") or target_os.startswith("mac"):
+        norm_os = "macos"
+        mem = _probe_memory_macos()
+    elif target_os.startswith("win"):
+        norm_os = "windows"
+        mem = _probe_memory_windows()
+    else:
+        norm_os = "linux"
+        mem = _probe_memory_linux()
 
-    installed_set = {
-        str(m.get("name") if isinstance(m, dict) else m).strip().lower()
-        for m in (installed_models if installed_models is not None else hw.get("installed_ollama_models") or [])
-        if (m.get("name") if isinstance(m, dict) else m)
+    if not mem.get("unified_memory"):
+        gpu_name, d_vram = _probe_discrete_gpu()
+        if gpu_name:
+            mem["gpu_name"] = gpu_name
+            mem["vram_gb"] = d_vram
+
+    try:
+        disk_free_gb = round(shutil.disk_usage(str(home_dir or Path.home())).free / (1024 ** 3), 2)
+    except Exception:  # noqa: BLE001
+        disk_free_gb = 50.0
+
+    binaries = {b: (shutil.which(b) or "") for b in _TRACKED_BINARIES}
+    ollama_online, installed_models = _probe_ollama_tags() if runners_probe else (False, [])
+
+    hw: dict[str, Any] = {
+        "os": norm_os,
+        "arch": platform.machine() or "unknown",
+        "cpu_cores": os.cpu_count() or 4,
+        "total_ram_gb": mem["total_ram_gb"],
+        "free_ram_gb": mem["free_ram_gb"],
+        "unified_memory": mem["unified_memory"],
+        "gpu_name": mem["gpu_name"],
+        "vram_gb": mem["vram_gb"],
+        "disk_free_gb": disk_free_gb,
+        "memory_pressure_level": int(mem.get("memory_pressure_level") or 1),
+        "binaries": binaries,
+        "ollama_online": ollama_online,
+        "installed_ollama_models": installed_models,
     }
-
-    catalog = list_all_models(custom_models)
-    candidates: list[dict[str, Any]] = []
-    for m in catalog:
-        fit = evaluate_model_fit(m, hw)
-        is_inst = m["model_id"].lower() in installed_set or any(m["model_id"].split(":")[0].lower() == i.split(":")[0] and m["quantization"].lower() in i for i in installed_set)
-        candidates.append({**m, **fit, "installed": is_inst})
-
-    def _pick(role: str, prefer_variable: bool = False) -> Optional[dict[str, Any]]:
-        viable = [c for c in candidates if c["viable"] and role in (c.get("roles") or [])]
-        if not viable:
-            return None
-        rank_fit = {"optimal_vram": 5, "optimal_unified": 5, "hybrid_ram_vram": 4, "tight_unified": 3, "cpu_ram_only": 1}
-        viable.sort(
-            key=lambda c: (
-                rank_fit.get(c["fit"], 0),
-                1 if (prefer_variable and c.get("is_variable_quant")) else 0,
-                1 if c["installed"] else 0,
-                float(c.get("memory_gb") or 0.0),
-            ),
-            reverse=True,
-        )
-        return viable[0]
-
-    rec_roles: dict[str, dict[str, Any]] = {}
-    for role, pref_var in (("router", False), ("ner", False), ("daily_coder", True), ("deep_reasoner", True), ("orchestrator", True), ("vision", False)):
-        chosen = _pick(role, prefer_variable=pref_var)
-        if chosen:
-            rec_roles[role] = {
-                "model_id": chosen["model_id"],
-                "quantization": chosen["quantization"],
-                "memory_gb": chosen["memory_gb"],
-                "recommended_num_ctx": chosen["recommended_num_ctx"],
-                "adaptive_timeout_sec": chosen.get("adaptive_timeout_sec", 300),
-                "fit": chosen["fit"],
-                "installed": chosen["installed"],
-                "pull_ref": chosen["pull_ref"],
-            }
-
-    seen_dl: set[str] = set()
-    to_download: list[dict[str, str]] = []
-    for info in rec_roles.values():
-        mid = info["model_id"]
-        if not info["installed"] and mid not in seen_dl:
-            seen_dl.add(mid)
-            to_download.append({"model_id": mid, "pull_ref": info["pull_ref"]})
-
-    return {
-        "tier": tier_info.get("tier", "tier_1b_unified_16_24"),
-        "local_llm_viable": True,
-        "recommended_by_role": rec_roles,
-        "candidates": candidates,
-        "to_download": to_download,
-    }
-
-
-def add_custom_model(config: dict[str, Any], spec: dict[str, Any]) -> dict[str, Any]:
-    """Adds or updates a user-defined (or variable-quantized) model in config."""
-    mid = str(spec.get("model_id") or "").strip()
-    if not mid:
-        raise ValueError("model_id is required")
-    entry = {
-        "model_id": mid,
-        "runner": str(spec.get("runner") or "ollama"),
-        "pull_ref": str(spec.get("pull_ref") or f"ollama pull {mid}"),
-        "memory_gb": float(spec.get("memory_gb") or 5.0),
-        "native_ctx": int(spec.get("native_ctx") or 32768),
-        "quantization": str(spec.get("quantization") or "variable-quant"),
-        "is_variable_quant": bool(spec.get("is_variable_quant", False)),
-        "roles": list(spec.get("roles") or ["daily_coder"]),
-        "notes": str(spec.get("notes") or "Custom user model"),
-    }
-    models = [copy.deepcopy(m) for m in (config.get("custom_models") or []) if str(m.get("model_id") or "").strip() != mid]
-    models.append(entry)
-    config["custom_models"] = models
-    return entry
-
-
-def remove_custom_model(config: dict[str, Any], model_id: str) -> bool:
-    """Removes a custom model entry by model_id."""
-    before = list(config.get("custom_models") or [])
-    after = [m for m in before if str(m.get("model_id") or "").strip() != model_id.strip()]
-    config["custom_models"] = after
-    return len(after) < len(before)
-
-
-def pull_model(model_id: str, runner: str = "ollama", dry_run: bool = False) -> dict[str, Any]:
-    """Pulls a model via Ollama CLI (or returns exact command in dry-run)."""
-    mid = str(model_id or "").strip()
-    if runner != "ollama":
-        return {"ok": False, "model_id": mid, "command": [], "error": f"Auto-pull only implemented for ollama, use runner CLI for '{runner}'."}
-    cmd = ["ollama", "pull", mid]
-    if dry_run:
-        return {"ok": True, "dry_run": True, "model_id": mid, "command": " ".join(cmd)}
-    if not shutil.which("ollama"):
-        return {"ok": False, "model_id": mid, "command": " ".join(cmd), "error": "ollama binary not found in PATH"}
-    proc = subprocess.run(cmd, check=False)
-    return {"ok": proc.returncode == 0, "dry_run": False, "model_id": mid, "command": " ".join(cmd), "returncode": proc.returncode}
+    hw["classification"] = classify_hardware_tier(hw)
+    return hw
