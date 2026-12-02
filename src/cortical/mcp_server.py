@@ -637,7 +637,15 @@ class CorticalMCPServer:
                     )
                 return {"saved": True, "path": str(h_path), "handoff": payload}
             if h_path.is_file():
-                return {"found": True, "handoff": json.loads(h_path.read_text(encoding="utf-8"))}
+                from .memory import get_default_level, load_at_level
+
+                mem_level = str(args.get("memory_level") or "").strip() or get_default_level()
+                return {
+                    "found": True,
+                    "handoff": json.loads(h_path.read_text(encoding="utf-8")),
+                    "memory_level": mem_level,
+                    "tiered_memory": load_at_level(level=mem_level),
+                }
             return {"found": False, "handoff": None, "brain_snapshot": self.vault.brain.get_snapshot(include_local_only=False)}
         if name == "cortical_next_prompt":
             from .composers.prompt_studio import run_next_prompt_flow

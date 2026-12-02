@@ -43,6 +43,28 @@ class TestMemoryTiering(unittest.TestCase):
         self.assertEqual(idx1["digest"], idx2["digest"])
         self.assertEqual(idx1["entries_count"], 2)
 
+    def test_handoff_load_includes_tiered_memory(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from cortical.mcp_server import CorticalMCPServer
+        from cortical.privacy.vault import PrivacyVault
+
+        with tempfile.TemporaryDirectory() as tmp:
+            srv = CorticalMCPServer()
+            srv.vault = PrivacyVault(Path(tmp) / "vault.db")
+            srv._dispatch_tool("cortical_handoff", {
+                "action": "save",
+                "goal": "Wire ADR-020",
+                "summary": "Auto-load tiered memory on handoff",
+                "modified_files": ["src/cortical/mcp_server.py"],
+                "next_step": "Run tests",
+                "source_harness": "test",
+            })
+            loaded = srv._dispatch_tool("cortical_handoff", {"action": "load", "memory_level": "low"})
+            self.assertTrue(loaded["found"])
+            self.assertEqual(loaded["memory_level"], "low")
+            self.assertIn("tiered_memory", loaded)
+
 
 if __name__ == "__main__":
     unittest.main()
