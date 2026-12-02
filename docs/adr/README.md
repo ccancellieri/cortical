@@ -23,3 +23,4 @@ This directory is Cortical's in-repo Architecture Decision Record (ADR) index, s
 | [ADR-017](./ADR-017-interactive-prompt-elicitor-and-autonomous-loop.md) | Cortical Prompt Studio, Ephemeral Loopback Browser Elicitor (`cortical next`) & 5-Trigger Autonomous Loop | Composers / HCI / Harnesses | Accepted | #60 |
 | [ADR-018](./ADR-018-colleague-second-brain-bulk-privatization-and-smart-escalation.md) | Colleague Second Brain, Bulk Disk Privatization, Knowledge Reconciliation & Smart Local-to-Remote Escalation | Privacy / Second Brain / HCI | Accepted | #65 |
 | [ADR-019](./ADR-019-everyday-assistant-ux-and-local-secret-isolation.md) | Everyday Private Assistant UX, Zero-Config Workspace & Local-Only Secret Isolation | Core UX / Privacy | Accepted | #71 |
+| [ADR-020](./ADR-020-3plus1-memory-model-with-deterministic-compression.md) | 3+1 Memory Model with Deterministic Compression (`low` / `mid` / `high` / `full`) | Memory / Compression | Accepted | - |
