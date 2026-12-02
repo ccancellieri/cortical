@@ -666,6 +666,30 @@ class CorticalMCPServer:
                     )
                 return {"saved": True, "task_id": safe_tid, "path": str(task_path), "index_path": str(index_path), "handoff": payload}
 
+            if action in {"archive", "delete"}:
+                target_tid = safe_tid or str(index_data.get("active_task_id") or "")
+                if not target_tid:
+                    return {"ok": False, "action": action, "error": "No task_id provided and no active_task_id set."}
+                task_path = tasks_dir / f"{target_tid}.json"
+                if action == "archive":
+                    archive_dir = tasks_dir / "archive"
+                    archive_dir.mkdir(parents=True, exist_ok=True)
+                    archived_path = archive_dir / f"{target_tid}.json"
+                    if task_path.is_file():
+                        task_path.replace(archived_path)
+                    if target_tid in index_data.get("tasks", {}):
+                        index_data["tasks"][target_tid]["status"] = "archived"
+                        index_data["tasks"][target_tid]["path"] = str(archived_path)
+                else:
+                    if task_path.is_file():
+                        task_path.unlink()
+                    index_data.get("tasks", {}).pop(target_tid, None)
+                    self.vault.brain.delete_alias(f"task_{target_tid}")
+                if index_data.get("active_task_id") == target_tid:
+                    index_data["active_task_id"] = None
+                index_path.write_text(json.dumps(index_data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                return {"ok": True, "action": action, "task_id": target_tid, "index_path": str(index_path)}
+
             from .memory import get_default_level, load_at_level
 
             mem_level = str(args.get("memory_level") or "").strip() or get_default_level()

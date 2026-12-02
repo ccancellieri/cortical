@@ -93,6 +93,17 @@ class TestMemoryTiering(unittest.TestCase):
             self.assertIn("task-alpha", loaded_alpha["task_index"])
             self.assertIn("task-beta", loaded_alpha["task_index"])
 
+            arch = srv._dispatch_tool("cortical_handoff", {"action": "archive", "task_id": "task-alpha"})
+            self.assertTrue(arch["ok"])
+            self.assertFalse((Path(tmp) / "brain" / "tasks" / "task-alpha.json").exists())
+            self.assertTrue((Path(tmp) / "brain" / "tasks" / "archive" / "task-alpha.json").exists())
+
+            deleted = srv._dispatch_tool("cortical_handoff", {"action": "delete", "task_id": "task-beta"})
+            self.assertTrue(deleted["ok"])
+            self.assertFalse((Path(tmp) / "brain" / "tasks" / "task-beta.json").exists())
+            loaded_after = srv._dispatch_tool("cortical_handoff", {"action": "load", "task_id": "task-alpha"})
+            self.assertNotIn("task-beta", loaded_after["task_index"])
+
 
 if __name__ == "__main__":
     unittest.main()
