@@ -110,3 +110,48 @@ def ensure_ollama_available(
         "managed_by": "cortical",
         "error": f"Ollama did not become ready at {base_url} within {wait_timeout:g}s.",
     }
+
+
+def _colibri_healthy(base_url: str, timeout: float = 0.5) -> bool:
+    try:
+        req = urllib.request.Request(f"{base_url.rstrip('/')}/v1/models", method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status == 200
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def ensure_colibri_available(
+    config: Optional[dict[str, Any]] = None,
+    *,
+    wait_timeout: float = 15.0,
+    poll_interval: float = 0.3,
+) -> dict[str, Any]:
+    """Reuses a healthy Colibri endpoint or starts local Colibri when installed."""
+    cfg = config or DEFAULT_CONFIG
+    _, _, base_url = resolve_active_runner_endpoint(cfg, runner_name="openai_compatible", v1=False)
+    if _colibri_healthy(base_url):
+        return {"ok": True, "started": False, "managed_by": "external_or_manual"}
+    coli_bin = shutil.which("coli") or str(Path.home() / "work" / "code" / "colibri" / "c" / "coli")
+    if not Path(coli_bin).is_file():
+        return {"ok": False, "started": False, "error": "Colibri binary (coli) not found."}
+    model_dir = str(Path.home() / "colibri-models" / "qwen4-35b-iq3")
+    if not Path(model_dir).is_dir():
+        return {"ok": False, "started": False, "error": f"Colibri model dir not found: {model_dir}"}
+    ctx = str(int((cfg.get("orchestrator") or {}).get("fixed_num_ctx") or 16384))
+    cmd = [
+        coli_bin, "web", "--model", model_dir, "--ram", "10", "--cap", "2",
+        "--ctx", ctx, "--policy", "experimental-fast", "--no-think",
+        "--host", "127.0.0.1", "--port", "8001", "--no-browser",
+    ]
+    try:
+        proc = subprocess.Popen(cmd, cwd=str(Path(coli_bin).parent), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as exc:
+        return {"ok": False, "started": False, "error": f"Could not start Colibri: {exc}"}
+    for _ in range(max(1, int(wait_timeout / max(0.1, poll_interval)) + 1)):
+        if _colibri_healthy(base_url):
+            return {"ok": True, "started": True, "managed_by": "cortical", "pid": proc.pid}
+        if proc.poll() is not None:
+            break
+        time.sleep(max(0.1, poll_interval))
+    return {"ok": False, "started": False, "managed_by": "cortical", "error": f"Colibri did not become ready at {base_url} within {wait_timeout:g}s."}

@@ -583,6 +583,13 @@ def invoke_configured_runner(
             )
         return reply
 
+    if r_name == "openai_compatible":
+        from .hardware.runner_service import ensure_colibri_available
+
+        _, _, base = resolve_active_runner_endpoint(cfg, runner_name=r_name, v1=False)
+        if ":8001" in base:
+            ensure_colibri_available(cfg)
+
     if r_type == "ollama":
         from .hardware.runner_service import ensure_ollama_available
 
