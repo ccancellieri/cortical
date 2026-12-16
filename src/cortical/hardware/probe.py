@@ -235,6 +235,28 @@ def classify_hardware_tier(hw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _probe_colibri_models(base_url: str = "http://127.0.0.1:8001", timeout: float = 0.5) -> tuple[bool, list[dict[str, Any]]]:
+    """Probes local Colibri OpenAI-compatible endpoint for active models and context_length."""
+    try:
+        req = urllib.request.Request(f"{base_url.rstrip('/')}/v1/models", method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        models = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(models, list):
+            return True, []
+        return True, [
+            {
+                "id": str(m.get("id") or ""),
+                "context_length": int(m.get("context_length") or m.get("max_model_len") or 0),
+                "capabilities": list(m.get("capabilities") or []),
+            }
+            for m in models
+            if isinstance(m, dict) and m.get("id")
+        ]
+    except Exception:  # noqa: BLE001
+        return False, []
+
+
 def probe_hardware(
     os_name: Optional[str] = None,
     runners_probe: bool = True,
@@ -265,6 +287,7 @@ def probe_hardware(
 
     binaries = {b: (shutil.which(b) or "") for b in _TRACKED_BINARIES}
     ollama_online, installed_models = _probe_ollama_tags() if runners_probe else (False, [])
+    colibri_online, colibri_models = _probe_colibri_models() if runners_probe else (False, [])
 
     hw: dict[str, Any] = {
         "os": norm_os,
@@ -280,6 +303,8 @@ def probe_hardware(
         "binaries": binaries,
         "ollama_online": ollama_online,
         "installed_ollama_models": installed_models,
+        "colibri_online": colibri_online,
+        "colibri_models": colibri_models,
     }
     hw["classification"] = classify_hardware_tier(hw)
     return hw

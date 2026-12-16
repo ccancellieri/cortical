@@ -329,6 +329,7 @@ def run_doctor_diagnostics(
         "lm_studio_api": _probe_http_ok("http://127.0.0.1:1234/v1/models", timeout=0.35),
         "llama_cpp_mlx_api": _probe_http_ok("http://127.0.0.1:8080/v1/models", timeout=0.35),
         "vllm_api": _probe_http_ok("http://127.0.0.1:8000/v1/models", timeout=0.35),
+        "strata_bin": bool(shutil.which("strata") or (Path.home() / ".local" / "bin" / "strata").is_file()),
         "rtk_bin": bool(shutil.which("rtk")),
         "serena_bin": bool(shutil.which("serena")),
     }
